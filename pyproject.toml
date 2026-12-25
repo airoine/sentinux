@@ -1,0 +1,80 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "sentinux"
+version = "1.0.0"
+description = "Auditeur et assistant de sécurité Linux (Ubuntu, Debian, Fedora) — CLI serveur & application bureau GTK4 avec IA locale ou API et bouclier anti-fuite."
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.11"
+authors = [
+    { name = "Sentinux Contributors" }
+]
+keywords = [
+    "linux",
+    "ubuntu",
+    "debian",
+    "fedora",
+    "security",
+    "audit",
+    "ai",
+    "ollama",
+    "hardening",
+    "network",
+    "cybersecurity",
+]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Environment :: Console",
+    "Environment :: X11 Applications :: GTK",
+    "Intended Audience :: System Administrators",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Security",
+    "Topic :: System :: Systems Administration",
+]
+dependencies = [
+    "typer>=0.9.0",
+    "rich>=13.0.0",
+    "httpx>=0.26.0",
+    "paramiko>=2.12.0",
+    "cryptography>=41.0.0",
+    "python-dotenv>=1.0.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.2.0",
+    "ruff>=0.6.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/airoine/sentinux"
+Repository = "https://github.com/airoine/sentinux"
+Issues = "https://github.com/airoine/sentinux/issues"
+Changelog = "https://github.com/airoine/sentinux/blob/main/CHANGELOG.md"
+
+[project.scripts]
+sentinux = "sentinux.cli:app"
+sentinux-gui = "sentinux.gui:launch_gui"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/sentinux"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src", "."]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+ignore = ["E501", "B008", "UP007", "UP045"]

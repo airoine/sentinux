@@ -1,0 +1,685 @@
+/* Sentinux Native GNOME / Adwaita-inspired GTK 4 Theme (Neutral Dark & Light — Zero AI Gradients) */
+
+/* ═══════════════════════════════════════════════════════════════════════
+   DARK MODE (Default — Neutral Graphite, inspired by GNOME Adwaita Dark)
+   ═══════════════════════════════════════════════════════════════════════ */
+
+window.sentinux-window {
+  background-color: #1e1e1e;
+  color: #eeeeee;
+}
+
+headerbar.sentinux-header {
+  background-color: #242424;
+  color: #f3f3f3;
+  border-bottom: 1px solid #353535;
+  box-shadow: none;
+  padding: 4px 10px;
+}
+
+.nav-rail {
+  background-color: #242424;
+  border-right: 1px solid #353535;
+  padding: 16px 12px;
+}
+
+.brand-title {
+  font-size: 17px;
+  font-weight: 700;
+  color: #f5f5f5;
+}
+
+.brand-sub {
+  font-size: 11px;
+  color: #9a9a9a;
+}
+
+.nav-section-label {
+  font-size: 10px;
+  font-weight: 700;
+  color: #8a8a8a;
+  letter-spacing: 0.7px;
+  margin-top: 10px;
+  margin-bottom: 2px;
+  margin-left: 8px;
+}
+
+button.nav-item {
+  background: transparent;
+  background-image: none;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  padding: 8px 11px;
+  color: #cccccc;
+  font-weight: 500;
+  font-size: 13px;
+  box-shadow: none;
+}
+
+button.nav-item:hover {
+  background-color: rgba(255, 255, 255, 0.06);
+  color: #ffffff;
+}
+
+button.nav-item.nav-active {
+  background-color: rgba(255, 255, 255, 0.11);
+  border-color: #464646;
+  color: #ffffff;
+  font-weight: 600;
+}
+
+button.nav-cta {
+  background-color: #3584e4;
+  background-image: none;
+  color: #ffffff;
+  border: none;
+  border-radius: 8px;
+  padding: 9px 14px;
+  font-weight: 600;
+  font-size: 13px;
+  box-shadow: none;
+}
+
+button.nav-cta:hover {
+  background-color: #4a94ec;
+}
+
+button.nav-cta:disabled {
+  opacity: 0.45;
+}
+
+.rail-status-card {
+  background-color: #2c2c2c;
+  border: 1px solid #3c3c3c;
+  border-radius: 8px;
+  padding: 10px 12px;
+}
+
+/* ── Main Content & Typography ── */
+
+.page-container {
+  padding: 20px 24px;
+}
+
+.page-title {
+  font-size: 20px;
+  font-weight: 700;
+  color: #f5f5f5;
+}
+
+.page-subtitle {
+  font-size: 13px;
+  color: #9e9e9e;
+}
+
+.card-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: #f3f3f3;
+}
+
+.sub-heading {
+  font-size: 11px;
+  font-weight: 700;
+  color: #969696;
+  letter-spacing: 0.5px;
+}
+
+.dim-text {
+  font-size: 12px;
+  color: #9e9e9e;
+}
+
+.body-text {
+  font-size: 13px;
+  color: #dcdcdc;
+}
+
+/* ── Cards & Panels (Clean flat neutral surfaces) ── */
+
+.card {
+  background-color: #282828;
+  border: 1px solid #383838;
+  border-radius: 10px;
+  padding: 16px 18px;
+}
+
+.card-subtle {
+  background-color: #252525;
+  border: 1px solid #353535;
+  border-radius: 10px;
+  padding: 12px 14px;
+}
+
+.card-ai {
+  background-color: #282828;
+  border: 1px solid #3f3f3f;
+  border-left: 3px solid #3584e4;
+  border-radius: 10px;
+  padding: 16px 18px;
+}
+
+.card-privacy {
+  background-color: #262b28;
+  border: 1px solid #334a3c;
+  border-radius: 10px;
+  padding: 14px 16px;
+}
+
+.card-danger {
+  background-color: #2d2323;
+  border: 1px solid #6b3333;
+  border-radius: 10px;
+  padding: 16px 18px;
+}
+
+.kpi-card {
+  background-color: #282828;
+  border: 1px solid #383838;
+  border-radius: 10px;
+  padding: 14px 16px;
+}
+
+.kpi-value {
+  font-size: 25px;
+  font-weight: 700;
+  color: #f5f5f5;
+}
+
+.kpi-label {
+  font-size: 12px;
+  color: #9e9e9e;
+  font-weight: 500;
+}
+
+.kpi-red    { color: #f66151; }
+.kpi-orange { color: #ff9248; }
+.kpi-green  { color: #57e389; }
+.kpi-cyan   { color: #78aeed; }
+
+/* ── Finding Cards ── */
+
+.finding-card {
+  background-color: #282828;
+  border: 1px solid #383838;
+  border-radius: 10px;
+  padding: 14px 16px;
+}
+
+.finding-card:hover {
+  border-color: #4a4a4a;
+}
+
+.finding-critical { border-left: 4px solid #e01b24; }
+.finding-high     { border-left: 4px solid #e66100; }
+.finding-medium   { border-left: 4px solid #c88a00; }
+.finding-low      { border-left: 4px solid #3584e4; }
+.finding-info     { border-left: 4px solid #77767b; }
+.finding-known    {
+  border-left: 4px solid #26a269;
+  background-color: #242926;
+}
+
+.known-strip {
+  background-color: rgba(38, 162, 105, 0.14);
+  border: 1px solid rgba(38, 162, 105, 0.36);
+  border-radius: 6px;
+  padding: 7px 10px;
+  color: #8ff0a4;
+  font-size: 12px;
+}
+
+/* ── Badges & Pills ── */
+
+.pill {
+  border-radius: 6px;
+  padding: 2px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  background-color: #333333;
+  color: #d8d8d8;
+  border: 1px solid #454545;
+}
+
+.pill-critical { background-color: rgba(224, 27, 36, 0.18); border-color: rgba(224, 27, 36, 0.45); color: #f66151; }
+.pill-high     { background-color: rgba(230, 97, 0, 0.18); border-color: rgba(230, 97, 0, 0.45); color: #ffa348; }
+.pill-medium   { background-color: rgba(200, 138, 0, 0.18); border-color: rgba(200, 138, 0, 0.45); color: #f5c211; }
+.pill-low      { background-color: rgba(53, 132, 228, 0.18); border-color: rgba(53, 132, 228, 0.45); color: #99c1f1; }
+.pill-info     { background-color: #333333; border-color: #464646; color: #cccccc; }
+.pill-known    { background-color: rgba(38, 162, 105, 0.18); border-color: rgba(38, 162, 105, 0.45); color: #8ff0a4; }
+
+.nav-badge {
+  border-radius: 999px;
+  padding: 1px 7px;
+  font-size: 11px;
+  font-weight: 700;
+  background-color: #363636;
+  color: #d4d4d4;
+}
+
+.nav-badge-alert { background-color: rgba(224, 27, 36, 0.28); color: #f66151; }
+.nav-badge-ok    { background-color: rgba(38, 162, 105, 0.25); color: #8ff0a4; }
+
+/* ── Buttons & Chips ── */
+
+button.btn-secondary {
+  background-color: #333333;
+  background-image: none;
+  color: #eeeeee;
+  border: 1px solid #474747;
+  border-radius: 7px;
+  padding: 6px 12px;
+  font-weight: 600;
+  font-size: 12px;
+  box-shadow: none;
+}
+
+button.btn-secondary:hover {
+  background-color: #3d3d3d;
+}
+
+button.btn-ghost {
+  background: transparent;
+  background-image: none;
+  color: #d4d4d4;
+  border: 1px solid #404040;
+  border-radius: 7px;
+  padding: 6px 12px;
+  font-weight: 500;
+  font-size: 12px;
+  box-shadow: none;
+}
+
+button.btn-ghost:hover {
+  background-color: rgba(255, 255, 255, 0.07);
+  color: #ffffff;
+}
+
+button.btn-danger {
+  background-color: #c01c28;
+  background-image: none;
+  color: #ffffff;
+  border: none;
+  border-radius: 7px;
+  padding: 7px 14px;
+  font-weight: 600;
+  font-size: 12px;
+  box-shadow: none;
+}
+
+button.btn-danger:hover {
+  background-color: #e01b24;
+}
+
+button.btn-danger:disabled {
+  opacity: 0.4;
+}
+
+button.btn-success {
+  background-color: rgba(38, 162, 105, 0.16);
+  background-image: none;
+  color: #8ff0a4;
+  border: 1px solid rgba(38, 162, 105, 0.42);
+  border-radius: 7px;
+  padding: 6px 12px;
+  font-weight: 600;
+  font-size: 12px;
+  box-shadow: none;
+}
+
+button.btn-success:hover {
+  background-color: rgba(38, 162, 105, 0.26);
+}
+
+button.filter-chip {
+  background-color: #2a2a2a;
+  background-image: none;
+  color: #bdbdbd;
+  border: 1px solid #3f3f3f;
+  border-radius: 7px;
+  padding: 4px 11px;
+  font-size: 12px;
+  font-weight: 500;
+  box-shadow: none;
+}
+
+button.filter-chip.chip-active {
+  background-color: #3584e4;
+  border-color: #3584e4;
+  color: #ffffff;
+  font-weight: 600;
+}
+
+/* ── Inputs, Dropdowns & Popovers (Dark) ── */
+
+entry, passwordentry, searchentry, spinbutton {
+  background-color: #1f1f1f;
+  color: #f0f0f0;
+  border: 1px solid #424242;
+  border-radius: 7px;
+  padding: 6px 10px;
+  caret-color: #3584e4;
+}
+
+entry text, passwordentry text, searchentry text { color: #f0f0f0; }
+entry placeholder, passwordentry placeholder, searchentry placeholder { color: #7e7e7e; }
+entry:focus-within, passwordentry:focus-within, searchentry:focus-within { border-color: #3584e4; }
+
+spinbutton button {
+  background-color: #2c2c2c;
+  color: #e5e5e5;
+  border: none;
+}
+
+checkbutton, checkbutton label { color: #e5e5e5; }
+
+dropdown > button {
+  background-color: #1f1f1f;
+  background-image: none;
+  color: #f0f0f0;
+  border: 1px solid #424242;
+  border-radius: 7px;
+  padding: 7px 12px;
+  box-shadow: none;
+}
+
+dropdown > button:hover {
+  background-color: #2b2b2b;
+  border-color: #555555;
+}
+
+dropdown > button label { color: #f0f0f0; }
+
+popover, popover.menu, dropdown popover { color: #f0f0f0; }
+
+popover > contents,
+popover.menu > contents,
+dropdown popover > contents {
+  background-color: #262626;
+  background-image: none;
+  color: #f0f0f0;
+  border: 1px solid #454545;
+  border-radius: 8px;
+  padding: 6px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+
+popover > arrow, dropdown popover > arrow {
+  background-color: #262626;
+  border: 1px solid #454545;
+}
+
+dropdown popover listview,
+popover listview,
+dropdown popover scrolledwindow,
+popover scrolledwindow,
+dropdown popover viewport,
+popover viewport {
+  background-color: #262626;
+  background-image: none;
+  color: #f0f0f0;
+}
+
+dropdown popover listview > row,
+popover listview > row {
+  background-color: transparent;
+  color: #e5e5e5;
+  border-radius: 6px;
+  padding: 6px 10px;
+  margin: 1px 0;
+}
+
+dropdown popover listview > row:hover,
+popover listview > row:hover {
+  background-color: rgba(255, 255, 255, 0.08);
+  color: #ffffff;
+}
+
+dropdown popover listview > row:selected,
+popover listview > row:selected {
+  background-color: #3584e4;
+  color: #ffffff;
+}
+
+dropdown popover listview > row label,
+popover listview > row label { color: #f0f0f0; }
+
+dropdown popover searchentry { margin-bottom: 6px; }
+
+.code-block {
+  font-family: monospace;
+  font-size: 11.5px;
+  background-color: #1a1a1a;
+  border: 1px solid #343434;
+  border-radius: 7px;
+  padding: 10px 12px;
+  color: #d4d4d4;
+}
+
+.data-row {
+  background-color: #212121;
+  border: 1px solid #333333;
+  border-radius: 8px;
+  padding: 9px 13px;
+}
+
+.data-row-alert {
+  background-color: rgba(224, 27, 36, 0.10);
+  border: 1px solid rgba(224, 27, 36, 0.35);
+  border-radius: 8px;
+  padding: 9px 13px;
+}
+
+.warn-text {
+  color: #f66151;
+  font-weight: 600;
+  font-size: 12px;
+}
+
+progressbar trough {
+  min-height: 7px;
+  border-radius: 999px;
+  background-color: #353535;
+}
+
+progressbar progress {
+  min-height: 7px;
+  border-radius: 999px;
+  background-color: #3584e4;
+  background-image: none;
+}
+
+separator { background-color: #353535; min-height: 1px; }
+expander > title { color: #a8a8a8; font-size: 12px; font-weight: 600; }
+window.sentinux-dialog { background-color: #242424; color: #eeeeee; }
+tooltip, tooltip > box { background-color: #262626; color: #f0f0f0; border: 1px solid #454545; border-radius: 6px; }
+
+/* ═══════════════════════════════════════════════════════════════════════
+   LIGHT MODE (Native GNOME Adwaita Light — Toggleable 1-click)
+   ═══════════════════════════════════════════════════════════════════════ */
+
+window.sentinux-light {
+  background-color: #f6f5f4;
+  color: #242424;
+}
+
+window.sentinux-light headerbar.sentinux-header {
+  background-color: #ebebea;
+  color: #242424;
+  border-bottom: 1px solid #d5d3d0;
+}
+
+window.sentinux-light .nav-rail {
+  background-color: #efeeec;
+  border-right: 1px solid #d5d3d0;
+}
+
+window.sentinux-light .brand-title,
+window.sentinux-light .page-title,
+window.sentinux-light .card-title,
+window.sentinux-light .kpi-value { color: #1e1e1e; }
+
+window.sentinux-light .brand-sub,
+window.sentinux-light .page-subtitle,
+window.sentinux-light .dim-text,
+window.sentinux-light .kpi-label,
+window.sentinux-light .nav-section-label,
+window.sentinux-light .sub-heading { color: #5e5c64; }
+
+window.sentinux-light .body-text,
+window.sentinux-light checkbutton,
+window.sentinux-light checkbutton label { color: #2e2e2e; }
+
+window.sentinux-light button.nav-item { color: #3d3846; }
+window.sentinux-light button.nav-item:hover { background-color: rgba(0, 0, 0, 0.05); color: #1a1a1a; }
+window.sentinux-light button.nav-item.nav-active {
+  background-color: #ffffff;
+  border-color: #d0ceca;
+  color: #1a1a1a;
+}
+
+window.sentinux-light .rail-status-card,
+window.sentinux-light .card,
+window.sentinux-light .card-subtle,
+window.sentinux-light .card-ai,
+window.sentinux-light .kpi-card,
+window.sentinux-light .finding-card {
+  background-color: #ffffff;
+  border-color: #dad8d5;
+}
+
+window.sentinux-light .card-privacy {
+  background-color: #effaf3;
+  border-color: #b7e4c7;
+}
+
+window.sentinux-light .card-danger {
+  background-color: #fdf2f2;
+  border-color: #f3b5b5;
+}
+
+window.sentinux-light .finding-known {
+  background-color: #f3fbf6;
+}
+
+window.sentinux-light .known-strip {
+  background-color: #e6f6ec;
+  border-color: #a9dfc0;
+  color: #1b6e45;
+}
+
+window.sentinux-light .data-row {
+  background-color: #f8f7f6;
+  border-color: #e0dedb;
+}
+
+window.sentinux-light .data-row-alert {
+  background-color: #fdf1f1;
+  border-color: #f0b9b9;
+}
+
+window.sentinux-light .code-block {
+  background-color: #f1f0ee;
+  border-color: #d8d6d2;
+  color: #242424;
+}
+
+window.sentinux-light .pill,
+window.sentinux-light .pill-info,
+window.sentinux-light .nav-badge {
+  background-color: #eae9e7;
+  border-color: #d2d0cc;
+  color: #3d3846;
+}
+
+window.sentinux-light .pill-critical { background-color: #fde8e8; border-color: #f3b4b7; color: #a51d2d; }
+window.sentinux-light .pill-high     { background-color: #fef0e4; border-color: #f6c9a2; color: #b54708; }
+window.sentinux-light .pill-medium   { background-color: #fef7df; border-color: #ebd38a; color: #8c6200; }
+window.sentinux-light .pill-low      { background-color: #e8f1fc; border-color: #b5d1f5; color: #1a5fb4; }
+window.sentinux-light .pill-known    { background-color: #e5f6ec; border-color: #a8dfc0; color: #1b6e45; }
+
+window.sentinux-light .kpi-red    { color: #c01c28; }
+window.sentinux-light .kpi-orange { color: #c64600; }
+window.sentinux-light .kpi-green  { color: #26a269; }
+window.sentinux-light .kpi-cyan   { color: #1c71d8; }
+window.sentinux-light .warn-text  { color: #c01c28; }
+
+window.sentinux-light button.btn-secondary {
+  background-color: #ecebe9;
+  color: #242424;
+  border-color: #cfcdc9;
+}
+
+window.sentinux-light button.btn-secondary:hover { background-color: #e2e0dd; }
+
+window.sentinux-light button.btn-ghost {
+  color: #3d3846;
+  border-color: #cfcdc9;
+}
+
+window.sentinux-light button.btn-ghost:hover { background-color: rgba(0, 0, 0, 0.05); color: #1a1a1a; }
+
+window.sentinux-light button.btn-success {
+  background-color: #e6f6ec;
+  color: #1b6e45;
+  border-color: #a8dfc0;
+}
+
+window.sentinux-light button.filter-chip {
+  background-color: #ffffff;
+  color: #3d3846;
+  border-color: #cfcdc9;
+}
+
+window.sentinux-light button.filter-chip.chip-active {
+  background-color: #3584e4;
+  border-color: #3584e4;
+  color: #ffffff;
+}
+
+window.sentinux-light entry,
+window.sentinux-light passwordentry,
+window.sentinux-light searchentry,
+window.sentinux-light spinbutton,
+window.sentinux-light dropdown > button {
+  background-color: #ffffff;
+  color: #242424;
+  border-color: #c8c6c2;
+}
+
+window.sentinux-light entry text,
+window.sentinux-light passwordentry text,
+window.sentinux-light searchentry text,
+window.sentinux-light dropdown > button label { color: #242424; }
+
+window.sentinux-light popover > contents,
+window.sentinux-light popover.menu > contents,
+window.sentinux-light dropdown popover > contents,
+window.sentinux-light dropdown popover listview,
+window.sentinux-light popover listview,
+window.sentinux-light dropdown popover scrolledwindow,
+window.sentinux-light popover scrolledwindow,
+window.sentinux-light dropdown popover viewport,
+window.sentinux-light popover viewport {
+  background-color: #ffffff;
+  color: #242424;
+  border-color: #cfcdc9;
+}
+
+window.sentinux-light dropdown popover listview > row,
+window.sentinux-light popover listview > row,
+window.sentinux-light dropdown popover listview > row label,
+window.sentinux-light popover listview > row label { color: #242424; }
+
+window.sentinux-light dropdown popover listview > row:hover,
+window.sentinux-light popover listview > row:hover { background-color: #efeeec; color: #1a1a1a; }
+
+window.sentinux-light dropdown popover listview > row:selected,
+window.sentinux-light popover listview > row:selected,
+window.sentinux-light dropdown popover listview > row:selected label,
+window.sentinux-light popover listview > row:selected label { background-color: #3584e4; color: #ffffff; }
+
+window.sentinux-light progressbar trough { background-color: #dfddd9; }
+window.sentinux-light separator { background-color: #d5d3d0; }
+window.sentinux-light expander > title { color: #5e5c64; }
+window.sentinux-dialog.sentinux-light { background-color: #f6f5f4; color: #242424; }

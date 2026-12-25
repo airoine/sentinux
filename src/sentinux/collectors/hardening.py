@@ -1,0 +1,747 @@
+"""Linux system hardening collectors for Ubuntu, Debian, and Fedora."""
+
+from __future__ import annotations
+
+import re
+
+from sentinux.executors.base import CommandExecutor
+from sentinux.models import (
+    DistroFamily,
+    Finding,
+    OSInfo,
+    RemediationAction,
+    RiskLevel,
+    Severity,
+)
+
+EXPECTED_SYSCTL: list[tuple[str, str, str, Severity]] = [
+    (
+        "kernel.randomize_va_space",
+        "2",
+        "Active l'ASLR complet pour rendre les exploits mémoire beaucoup plus difficiles.",
+        Severity.HIGH,
+    ),
+    (
+        "kernel.kptr_restrict",
+        "1",
+        "Masque les adresses mémoire du noyau aux utilisateurs non privilégiés.",
+        Severity.MEDIUM,
+    ),
+    (
+        "kernel.dmesg_restrict",
+        "1",
+        "Restreint l'accès aux logs du noyau (dmesg) à root.",
+        Severity.LOW,
+    ),
+    (
+        "net.ipv4.tcp_syncookies",
+        "1",
+        "Protège contre les attaques par saturation SYN flood.",
+        Severity.MEDIUM,
+    ),
+    (
+        "net.ipv4.conf.all.rp_filter",
+        "1",
+        "Active le filtrage de chemin inverse contre l'usurpation d'adresse IP (IP spoofing).",
+        Severity.MEDIUM,
+    ),
+    (
+        "net.ipv4.conf.all.accept_redirects",
+        "0",
+        "Refuse les redirections ICMP qui peuvent permettre des attaques MITM.",
+        Severity.MEDIUM,
+    ),
+    (
+        "kernel.yama.ptrace_scope",
+        "1",
+        "Empêche un processus non privilégié d'inspecter la mémoire d'un autre processus.",
+        Severity.MEDIUM,
+    ),
+]
+
+LEGACY_RISKY_SERVICES: dict[str, tuple[Severity, str]] = {
+    "telnet.socket": (Severity.CRITICAL, "Protocole Telnet non chiffré (mots de passe en clair)."),
+    "telnetd.service": (Severity.CRITICAL, "Service Telnet non chiffré actif."),
+    "rsh.socket": (Severity.CRITICAL, "Service rsh obsolète et non chiffré."),
+    "vsftpd.service": (Severity.HIGH, "Serveur FTP potentiellement non chiffré actif — privilégier SFTP."),
+    "proftpd.service": (Severity.HIGH, "Serveur FTP actif — vérifier TLS ou migrer vers SFTP."),
+    "cups-browsed.service": (Severity.MEDIUM, "Découverte automatique d'imprimantes réseau (historiquement exposée à des failles RCE)."),
+    "avahi-daemon.service": (Severity.LOW, "Service mDNS/Zeroconf actif (utile sur PC local, souvent inutile sur un serveur)."),
+    "rpcbind.service": (Severity.MEDIUM, "Service RPCbind actif (surface d'attaque NFS si non nécessaire)."),
+}
+
+
+def parse_sshd_effective_config(raw_config: str) -> dict[str, str]:
+    """Parse sshd_config directives (first occurrence wins in OpenSSH)."""
+    settings: dict[str, str] = {}
+    for line in raw_config.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        parts = stripped.split(None, 1)
+        if len(parts) == 2:
+            key = parts[0].lower()
+            val = parts[1].strip()
+            if key not in settings:
+                settings[key] = val
+    return settings
+
+
+def check_ssh_hardening(executor: CommandExecutor, os_info: OSInfo) -> list[Finding]:
+    """Audit OpenSSH server configuration if installed."""
+    findings: list[Finding] = []
+    sshd_exists = executor.file_exists("/etc/ssh/sshd_config")
+    if not sshd_exists:
+        return findings
+
+    # Check if sshd is actually active/running
+    svc_res = executor.run(
+        "systemctl is-active ssh 2>/dev/null || systemctl is-active sshd 2>/dev/null || echo inactive"
+    )
+    ssh_active = "active" in svc_res.stdout.splitlines()
+
+    # Try sshd -T first (effective merged config), fallback to reading sshd_config + drop-ins
+    eff_res = executor.run("sshd -T 2>/dev/null")
+    if eff_res.ok and eff_res.stdout.strip():
+        cfg = parse_sshd_effective_config(eff_res.stdout)
+    else:
+        combined = ""
+        dropins = executor.run("cat /etc/ssh/sshd_config.d/*.conf 2>/dev/null")
+        if dropins.stdout:
+            combined += dropins.stdout + "\n"
+        main_cfg = executor.read_file("/etc/ssh/sshd_config") or ""
+        combined += main_cfg
+        cfg = parse_sshd_effective_config(combined)
+
+    if not cfg:
+        return findings
+
+    reload_cmd = (
+        "sshd -t && (systemctl reload ssh || systemctl reload sshd)"
+        if os_info.family in (DistroFamily.UBUNTU, DistroFamily.DEBIAN)
+        else "sshd -t && systemctl reload sshd"
+    )
+
+    permit_root = cfg.get("permitrootlogin", "prohibit-password").lower()
+    if permit_root == "yes":
+        findings.append(
+            Finding(
+                id="ssh-permit-root-login",
+                category="ssh",
+                severity=Severity.CRITICAL if ssh_active else Severity.HIGH,
+                title="Connexion SSH directe en root autorisée (PermitRootLogin yes)",
+                summary="Le serveur SSH autorise l'authentification directe sur le compte root.",
+                evidence=f"PermitRootLogin = {permit_root} (service actif: {ssh_active})",
+                explanation=(
+                    "Permettre la connexion directe en root expose votre machine aux attaques "
+                    "par force brute sur le compte le plus privilégié du système."
+                ),
+                recommendation="Désactiver PermitRootLogin (mettre à 'no') et utiliser un utilisateur standard avec sudo.",
+                remediation=RemediationAction(
+                    id="fix-ssh-root-login",
+                    title="Interdire la connexion SSH directe en root",
+                    description="Ajoute une règle drop-in /etc/ssh/sshd_config.d/99-sentinux-ssh.conf avec PermitRootLogin no, valide avec sshd -t puis recharge SSH.",
+                    commands=[
+                        "mkdir -p /etc/ssh/sshd_config.d",
+                        "printf 'PermitRootLogin no\\n' | tee -a /etc/ssh/sshd_config.d/99-sentinux-ssh.conf >/dev/null",
+                        reload_cmd,
+                    ],
+                    files_affected=["/etc/ssh/sshd_config", "/etc/ssh/sshd_config.d/99-sentinux-ssh.conf"],
+                    risk_level=RiskLevel.CRITICAL,
+                    requires_root=True,
+                    crash_warning=(
+                        "ATTENTION : Si vous vous connectez actuellement uniquement en tant que 'root' "
+                        "sans autre utilisateur sudo configuré, vous perdrez l'accès SSH au serveur !"
+                    ),
+                    rollback_hint="Supprimer /etc/ssh/sshd_config.d/99-sentinux-ssh.conf et recharger sshd.",
+                    dead_man_switch=True,
+                ),
+            )
+        )
+
+    permit_empty = cfg.get("permitemptypasswords", "no").lower()
+    if permit_empty == "yes":
+        findings.append(
+            Finding(
+                id="ssh-empty-passwords",
+                category="ssh",
+                severity=Severity.CRITICAL,
+                title="Mots de passe SSH vides autorisés (PermitEmptyPasswords yes)",
+                summary="OpenSSH autorise la connexion à des comptes sans mot de passe.",
+                evidence=f"PermitEmptyPasswords = {permit_empty}",
+                explanation="Un compte sans mot de passe peut être compromis immédiatement via SSH.",
+                recommendation="Définir PermitEmptyPasswords à 'no'.",
+                remediation=RemediationAction(
+                    id="fix-ssh-empty-passwords",
+                    title="Interdire les mots de passe vides en SSH",
+                    description="Ajoute PermitEmptyPasswords no dans sshd_config.d et recharge SSH.",
+                    commands=[
+                        "mkdir -p /etc/ssh/sshd_config.d",
+                        "printf 'PermitEmptyPasswords no\\n' | tee -a /etc/ssh/sshd_config.d/99-sentinux-ssh.conf >/dev/null",
+                        reload_cmd,
+                    ],
+                    files_affected=["/etc/ssh/sshd_config.d/99-sentinux-ssh.conf"],
+                    risk_level=RiskLevel.HIGH,
+                    requires_root=True,
+                    dead_man_switch=True,
+                ),
+            )
+        )
+
+    password_auth = cfg.get("passwordauthentication", "yes").lower()
+    if password_auth == "yes" and ssh_active:
+        findings.append(
+            Finding(
+                id="ssh-password-auth",
+                category="ssh",
+                severity=Severity.HIGH,
+                title="Authentification SSH par mot de passe activée",
+                summary="Le serveur SSH accepte les mots de passe au lieu d'imposer des clés SSH.",
+                evidence=f"PasswordAuthentication = {password_auth}",
+                explanation=(
+                    "L'authentification par mot de passe rend le serveur vulnérable au brute-force "
+                    "et au vol d'identifiants. Les clés SSH Ed25519 sont beaucoup plus sûres."
+                ),
+                recommendation="Configurer d'abord vos clés SSH dans ~/.ssh/authorized_keys, puis désactiver PasswordAuthentication.",
+                remediation=RemediationAction(
+                    id="fix-ssh-password-auth",
+                    title="Désactiver l'authentification SSH par mot de passe",
+                    description="Impose l'authentification par clé SSH uniquement.",
+                    commands=[
+                        "mkdir -p /etc/ssh/sshd_config.d",
+                        "printf 'PasswordAuthentication no\\nKbdInteractiveAuthentication no\\n' | tee -a /etc/ssh/sshd_config.d/99-sentinux-ssh.conf >/dev/null",
+                        reload_cmd,
+                    ],
+                    files_affected=["/etc/ssh/sshd_config.d/99-sentinux-ssh.conf"],
+                    risk_level=RiskLevel.CRITICAL,
+                    requires_root=True,
+                    crash_warning=(
+                        "ATTENTION CRITIQUE : N'appliquez ce correctif QUE si vous avez déjà testé "
+                        "une connexion par clé SSH, sinon vous serez verrouillé hors du serveur !"
+                    ),
+                    rollback_hint="Restaurer la sauvegarde ou supprimer la ligne dans /etc/ssh/sshd_config.d/99-sentinux-ssh.conf.",
+                    dead_man_switch=True,
+                ),
+            )
+        )
+
+    x11 = cfg.get("x11forwarding", "no").lower()
+    if x11 == "yes" and ssh_active:
+        findings.append(
+            Finding(
+                id="ssh-x11-forwarding",
+                category="ssh",
+                severity=Severity.LOW,
+                title="X11Forwarding activé dans SSH",
+                summary="Le transfert graphique X11 est activé sur le serveur SSH.",
+                evidence=f"X11Forwarding = {x11}",
+                explanation="S'il n'est pas utilisé, X11Forwarding élargit inutilement la surface d'attaque graphique.",
+                recommendation="Désactiver X11Forwarding ('X11Forwarding no') sauf besoin explicite.",
+                remediation=RemediationAction(
+                    id="fix-ssh-x11",
+                    title="Désactiver X11Forwarding dans SSH",
+                    description="Désactive X11Forwarding dans sshd_config.d et recharge SSH.",
+                    commands=[
+                        "mkdir -p /etc/ssh/sshd_config.d",
+                        "printf 'X11Forwarding no\\n' | tee -a /etc/ssh/sshd_config.d/99-sentinux-ssh.conf >/dev/null",
+                        reload_cmd,
+                    ],
+                    files_affected=["/etc/ssh/sshd_config.d/99-sentinux-ssh.conf"],
+                    risk_level=RiskLevel.MEDIUM,
+                    requires_root=True,
+                ),
+            )
+        )
+
+    max_tries_raw = cfg.get("maxauthtries", "6")
+    try:
+        max_tries = int(max_tries_raw)
+    except ValueError:
+        max_tries = 6
+    if max_tries > 4 and ssh_active:
+        findings.append(
+            Finding(
+                id="ssh-max-auth-tries",
+                category="ssh",
+                severity=Severity.LOW,
+                title=f"Limite de tentatives SSH élevée (MaxAuthTries={max_tries})",
+                summary="OpenSSH autorise plus de 4 tentatives d'authentification par connexion.",
+                evidence=f"MaxAuthTries = {max_tries}",
+                explanation="Réduire MaxAuthTries à 3 ralentit les tentatives de devinette de mots de passe/clés.",
+                recommendation="Définir MaxAuthTries à 3 dans /etc/ssh/sshd_config.d/99-sentinux-ssh.conf.",
+                remediation=RemediationAction(
+                    id="fix-ssh-max-tries",
+                    title="Limiter MaxAuthTries à 3 dans SSH",
+                    description="Ajoute MaxAuthTries 3 et recharge SSH.",
+                    commands=[
+                        "mkdir -p /etc/ssh/sshd_config.d",
+                        "printf 'MaxAuthTries 3\\n' | tee -a /etc/ssh/sshd_config.d/99-sentinux-ssh.conf >/dev/null",
+                        reload_cmd,
+                    ],
+                    files_affected=["/etc/ssh/sshd_config.d/99-sentinux-ssh.conf"],
+                    risk_level=RiskLevel.MEDIUM,
+                    requires_root=True,
+                ),
+            )
+        )
+
+    return findings
+
+
+def check_firewall(executor: CommandExecutor, os_info: OSInfo) -> list[Finding]:
+    """Check firewall status across Ubuntu/Debian (UFW/nftables) and Fedora (firewalld)."""
+    findings: list[Finding] = []
+    fw_active = False
+    evidence_parts: list[str] = []
+
+    if os_info.firewall_tool == "ufw":
+        res = executor.run("ufw status 2>/dev/null || systemctl is-active ufw 2>/dev/null")
+        out = res.stdout.strip()
+        evidence_parts.append(f"ufw: {out or res.stderr.strip()}")
+        if "Status: active" in out or out == "active":
+            fw_active = True
+    elif os_info.firewall_tool == "firewalld":
+        res = executor.run("firewall-cmd --state 2>/dev/null || systemctl is-active firewalld 2>/dev/null")
+        out = res.stdout.strip()
+        evidence_parts.append(f"firewalld: {out or res.stderr.strip()}")
+        if out in ("running", "active"):
+            fw_active = True
+
+    if not fw_active:
+        nft_res = executor.run("nft list ruleset 2>/dev/null | head -n 20")
+        if nft_res.ok and "chain " in nft_res.stdout:
+            fw_active = True
+            evidence_parts.append("nftables: ruleset actif détecté")
+
+    if not fw_active:
+        if os_info.family == DistroFamily.FEDORA:
+            commands = [
+                "dnf install -y firewalld",
+                "systemctl enable --now firewalld",
+                "firewall-cmd --permanent --add-service=ssh",
+                "firewall-cmd --reload",
+            ]
+            fw_name = "firewalld"
+        else:
+            commands = [
+                "apt-get update && apt-get install -y ufw",
+                "ufw default deny incoming",
+                "ufw default allow outgoing",
+                "ufw allow OpenSSH",
+                "ufw --force enable",
+            ]
+            fw_name = "UFW"
+
+        findings.append(
+            Finding(
+                id="firewall-inactive",
+                category="firewall",
+                severity=Severity.HIGH,
+                title=f"Pare-feu système inactif ou non détecté ({fw_name})",
+                summary="Aucun pare-feu hôte actif n'a été confirmé pour filtrer les connexions entrantes.",
+                evidence="; ".join(evidence_parts) or "Aucun pare-feu actif détecté (droits root requis pour une vérification complète).",
+                explanation=(
+                    "Sans pare-feu local actif, tout service écoutant sur 0.0.0.0 ou :: est "
+                    "potentiellement joignable depuis le réseau local ou Internet."
+                ),
+                recommendation=f"Activer {fw_name} en autorisant d'abord les ports essentiels (SSH si serveur).",
+                remediation=RemediationAction(
+                    id="fix-enable-firewall",
+                    title=f"Activer le pare-feu {fw_name} (SSH autorisé)",
+                    description=f"Configure et active {fw_name} en bloquant le trafic entrant par défaut tout en conservant l'accès SSH.",
+                    commands=commands,
+                    files_affected=["/etc/ufw/ufw.conf"] if fw_name == "UFW" else ["/etc/firewalld/firewalld.conf"],
+                    risk_level=RiskLevel.CRITICAL,
+                    requires_root=True,
+                    crash_warning=(
+                        "ATTENTION : L'activation du pare-feu peut couper des services réseau "
+                        "(HTTP, bases de données, VPN, SSH sur port personnalisé). Vérifiez vos ports avant !"
+                    ),
+                    rollback_hint="ufw disable" if fw_name == "UFW" else "systemctl stop firewalld",
+                    dead_man_switch=True,
+                ),
+            )
+        )
+
+    return findings
+
+
+def check_mac(executor: CommandExecutor, os_info: OSInfo) -> list[Finding]:
+    """Check Mandatory Access Control (AppArmor on Ubuntu/Debian, SELinux on Fedora)."""
+    findings: list[Finding] = []
+    if os_info.family == DistroFamily.FEDORA or os_info.mac_system == "selinux":
+        res = executor.run("getenforce 2>/dev/null || echo Unknown")
+        mode = res.stdout.strip()
+        if mode.lower() in ("permissive", "disabled"):
+            findings.append(
+                Finding(
+                    id="mac-selinux-not-enforcing",
+                    category="mac",
+                    severity=Severity.HIGH if mode.lower() == "disabled" else Severity.MEDIUM,
+                    title=f"SELinux n'est pas en mode Enforcing ({mode})",
+                    summary="Le contrôle d'accès obligatoire SELinux est affaibli ou désactivé.",
+                    evidence=f"getenforce => {mode}",
+                    explanation=(
+                        "SELinux confine les processus compromis même si un attaquant obtient "
+                        "des droits élevés sur un service exposé."
+                    ),
+                    recommendation="Passer SELinux en mode Enforcing dans /etc/selinux/config.",
+                    remediation=RemediationAction(
+                        id="fix-selinux-enforcing",
+                        title="Activer SELinux en mode Enforcing",
+                        description="Passe SELinux en mode Enforcing immédiat et persistant.",
+                        commands=[
+                            "setenforce 1",
+                            "sed -i 's/^SELINUX=.*/SELINUX=enforcing/' /etc/selinux/config",
+                        ],
+                        files_affected=["/etc/selinux/config"],
+                        risk_level=RiskLevel.HIGH,
+                        requires_root=True,
+                        crash_warning=(
+                            "Si SELinux était désactivé depuis longtemps, un ré-étiquetage complet au "
+                            "redémarrage peut être nécessaire et certains services personnalisés peuvent être bloqués."
+                        ),
+                        rollback_hint="setenforce 0",
+                    ),
+                )
+            )
+    elif os_info.family in (DistroFamily.UBUNTU, DistroFamily.DEBIAN):
+        enabled = (executor.read_file("/sys/module/apparmor/parameters/enabled") or "").strip()
+        if enabled.upper() != "Y":
+            findings.append(
+                Finding(
+                    id="mac-apparmor-disabled",
+                    category="mac",
+                    severity=Severity.MEDIUM,
+                    title="AppArmor semble désactivé ou non chargé",
+                    summary="Le module noyau AppArmor n'est pas actif.",
+                    evidence=f"/sys/module/apparmor/parameters/enabled => {enabled or 'absent'}",
+                    explanation="AppArmor limite les dégâts en cas de compromission d'une application (navigateur, serveur web, etc.).",
+                    recommendation="Installer et activer le service apparmor.",
+                    remediation=RemediationAction(
+                        id="fix-enable-apparmor",
+                        title="Installer et activer AppArmor",
+                        description="Installe apparmor et apparmor-utils puis active le service systemd.",
+                        commands=[
+                            "apt-get update && apt-get install -y apparmor apparmor-utils",
+                            "systemctl enable --now apparmor",
+                        ],
+                        files_affected=[],
+                        risk_level=RiskLevel.MEDIUM,
+                        requires_root=True,
+                    ),
+                )
+            )
+    return findings
+
+
+def check_auto_updates(executor: CommandExecutor, os_info: OSInfo) -> list[Finding]:
+    """Check whether automatic security updates are enabled."""
+    findings: list[Finding] = []
+    if os_info.family in (DistroFamily.UBUNTU, DistroFamily.DEBIAN):
+        cfg = executor.read_file("/etc/apt/apt.conf.d/20auto-upgrades") or ""
+        installed = executor.run("dpkg -s unattended-upgrades >/dev/null 2>&1 && echo yes || echo no")
+        if "yes" not in installed.stdout or 'Unattended-Upgrade "1"' not in cfg:
+            findings.append(
+                Finding(
+                    id="updates-unattended-disabled",
+                    category="updates",
+                    severity=Severity.MEDIUM,
+                    title="Mises à jour de sécurité automatiques non activées (unattended-upgrades)",
+                    summary="Les correctifs de sécurité APT ne s'installent pas automatiquement.",
+                    evidence=f"installed={installed.stdout.strip()}, 20auto-upgrades={'présent' if cfg else 'absent'}",
+                    explanation="Les failles critiques connues sont souvent exploitées quelques heures après leur publication.",
+                    recommendation="Installer et activer unattended-upgrades.",
+                    remediation=RemediationAction(
+                        id="fix-unattended-upgrades",
+                        title="Activer unattended-upgrades",
+                        description="Installe et active les mises à jour automatiques de sécurité APT.",
+                        commands=[
+                            "apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y unattended-upgrades",
+                            "printf 'APT::Periodic::Update-Package-Lists \"1\";\\nAPT::Periodic::Unattended-Upgrade \"1\";\\n' | tee /etc/apt/apt.conf.d/20auto-upgrades >/dev/null",
+                        ],
+                        files_affected=["/etc/apt/apt.conf.d/20auto-upgrades"],
+                        risk_level=RiskLevel.LOW,
+                        requires_root=True,
+                    ),
+                )
+            )
+    elif os_info.family == DistroFamily.FEDORA:
+        res = executor.run(
+            "systemctl is-enabled dnf-automatic.timer 2>/dev/null || "
+            "systemctl is-enabled dnf5-automatic.timer 2>/dev/null || echo disabled"
+        )
+        if "enabled" not in res.stdout:
+            findings.append(
+                Finding(
+                    id="updates-dnf-automatic-disabled",
+                    category="updates",
+                    severity=Severity.MEDIUM,
+                    title="Mises à jour automatiques Fedora non activées (dnf-automatic)",
+                    summary="Aucun timer dnf-automatic actif pour appliquer les correctifs de sécurité.",
+                    evidence=f"timer status: {res.stdout.strip()}",
+                    explanation="L'activation de dnf-automatic réduit la fenêtre d'exposition aux CVE connues.",
+                    recommendation="Installer et activer dnf-automatic.timer.",
+                    remediation=RemediationAction(
+                        id="fix-dnf-automatic",
+                        title="Activer dnf-automatic",
+                        description="Installe dnf-automatic et active son timer systemd.",
+                        commands=[
+                            "dnf install -y dnf-automatic",
+                            "systemctl enable --now dnf-automatic.timer || systemctl enable --now dnf5-automatic.timer",
+                        ],
+                        files_affected=["/etc/dnf/automatic.conf"],
+                        risk_level=RiskLevel.LOW,
+                        requires_root=True,
+                    ),
+                )
+            )
+    return findings
+
+
+def check_kernel_sysctl(executor: CommandExecutor) -> list[Finding]:
+    """Audit critical Linux kernel sysctl hardening flags."""
+    findings: list[Finding] = []
+    keys = [item[0] for item in EXPECTED_SYSCTL]
+    res = executor.run("sysctl -n " + " ".join(keys) + " 2>/dev/null || true")
+    # Safer per-key read to avoid alignment drift if a key is missing
+    non_compliant: list[tuple[str, str, str, str, Severity]] = []
+    for key, expected, desc, sev in EXPECTED_SYSCTL:
+        key_res = executor.run(f"sysctl -n {key} 2>/dev/null")
+        if not key_res.ok or not key_res.stdout.strip():
+            continue
+        actual = key_res.stdout.strip().splitlines()[0].strip()
+        # For kptr_restrict and ptrace_scope, >= expected is compliant
+        is_ok = False
+        if key in ("kernel.kptr_restrict", "kernel.yama.ptrace_scope"):
+            try:
+                is_ok = int(actual) >= int(expected)
+            except ValueError:
+                is_ok = actual == expected
+        else:
+            is_ok = actual == expected
+        if not is_ok:
+            non_compliant.append((key, actual, expected, desc, sev))
+
+    _ = res
+    if non_compliant:
+        severity_rank = {
+            Severity.INFO: 0,
+            Severity.LOW: 1,
+            Severity.MEDIUM: 2,
+            Severity.HIGH: 3,
+            Severity.CRITICAL: 4,
+        }
+        highest_sev = max((item[4] for item in non_compliant), key=lambda s: severity_rank[s])
+        evidence_lines = [f"{k} = {act} (recommandé: {exp})" for k, act, exp, _, _ in non_compliant]
+        sysctl_lines = "\\n".join(f"{k} = {exp}" for k, _, exp, _, _ in non_compliant)
+        findings.append(
+            Finding(
+                id="kernel-sysctl-hardening",
+                category="kernel",
+                severity=highest_sev,
+                title=f"{len(non_compliant)} paramètre(s) de durcissement noyau (sysctl) perfectible(s)",
+                summary="Certaines protections noyau/réseau (ASLR, SYN cookies, restrictions mémoire) ne sont pas optimales.",
+                evidence="\n".join(evidence_lines),
+                explanation="\n".join(f"• {k} : {desc}" for k, _, _, desc, _ in non_compliant),
+                recommendation="Appliquer les valeurs recommandées dans /etc/sysctl.d/99-sentinux-hardening.conf.",
+                remediation=RemediationAction(
+                    id="fix-kernel-sysctl",
+                    title="Appliquer le profil de durcissement noyau sysctl",
+                    description="Écrit les paramètres recommandés dans /etc/sysctl.d/99-sentinux-hardening.conf et recharge sysctl.",
+                    commands=[
+                        f"printf '{sysctl_lines}\\n' | tee /etc/sysctl.d/99-sentinux-hardening.conf >/dev/null",
+                        "sysctl --system",
+                    ],
+                    files_affected=["/etc/sysctl.d/99-sentinux-hardening.conf"],
+                    risk_level=RiskLevel.MEDIUM,
+                    requires_root=True,
+                    crash_warning=(
+                        "ATTENTION : Sur certains PC utilisant des débogueurs (gdb/ptrace) ou du routage VPN complexe "
+                        "(rp_filter), ces réglages peuvent perturber des outils réseau ou de débogage."
+                    ),
+                    rollback_hint="rm -f /etc/sysctl.d/99-sentinux-hardening.conf && sysctl --system",
+                ),
+            )
+        )
+    return findings
+
+
+def check_permissions_and_users(executor: CommandExecutor) -> list[Finding]:
+    """Audit sensitive file permissions, UID 0 accounts, and sudoers."""
+    findings: list[Finding] = []
+
+    # 1. Extra UID 0 users
+    passwd = executor.read_file("/etc/passwd") or ""
+    uid0_users: list[str] = []
+    for line in passwd.splitlines():
+        parts = line.split(":")
+        if len(parts) >= 3 and parts[2] == "0":
+            uid0_users.append(parts[0])
+    extra_uid0 = [u for u in uid0_users if u != "root"]
+    if extra_uid0:
+        findings.append(
+            Finding(
+                id="users-extra-uid0",
+                category="users",
+                severity=Severity.CRITICAL,
+                title=f"Compte(s) supplémentaire(s) avec UID 0 détecté(s) : {', '.join(extra_uid0)}",
+                summary="Un ou plusieurs comptes non-root disposent de l'UID 0 (privilèges administrateur absolus).",
+                evidence=f"Comptes UID 0 : {', '.join(uid0_users)}",
+                explanation="Un compte secondaire avec UID 0 est fréquemment le signe d'une porte dérobée ou d'une mauvaise configuration grave.",
+                recommendation="Vérifier immédiatement la légitimité de ces comptes et les verrouiller ou supprimer manuellement.",
+            )
+        )
+
+    # 2. /etc/shadow permissions
+    stat_res = executor.run("stat -c '%a %U:%G %n' /etc/shadow /etc/passwd /etc/gshadow 2>/dev/null")
+    for line in stat_res.stdout.splitlines():
+        parts = line.split()
+        if len(parts) != 3:
+            continue
+        mode, owner, path = parts
+        if path in ("/etc/shadow", "/etc/gshadow") and mode[-1] != "0":
+            findings.append(
+                Finding(
+                    id=f"perm-{path.strip('/').replace('/', '-')}",
+                    category="permissions",
+                    severity=Severity.CRITICAL,
+                    title=f"Permissions trop permissives sur {path} ({mode})",
+                    summary=f"Le fichier sensible {path} est accessible aux autres utilisateurs.",
+                    evidence=f"{path}: mode={mode}, owner={owner}",
+                    explanation="Les empreintes de mots de passe système ne doivent jamais être lisibles par les utilisateurs standards.",
+                    recommendation=f"Restreindre {path} en mode 640 (root:shadow ou root:root).",
+                    remediation=RemediationAction(
+                        id=f"fix-perm-{path.strip('/').replace('/', '-')}",
+                        title=f"Sécuriser les permissions de {path}",
+                        description=f"Applique chmod 640 sur {path}.",
+                        commands=[f"chmod 640 {path}"],
+                        files_affected=[path],
+                        risk_level=RiskLevel.LOW,
+                        requires_root=True,
+                    ),
+                )
+            )
+
+    # 3. User SSH directory & private key permissions
+    ssh_perm_res = executor.run(
+        "if [ -d \"$HOME/.ssh\" ]; then "
+        "stat -c '%a %n' \"$HOME/.ssh\" \"$HOME/.ssh/authorized_keys\" \"$HOME/.ssh\"/id_* 2>/dev/null; "
+        "fi"
+    )
+    bad_ssh_perms: list[tuple[str, str, str]] = []
+    for line in ssh_perm_res.stdout.splitlines():
+        parts = line.split(None, 1)
+        if len(parts) != 2:
+            continue
+        mode, path = parts
+        if path.endswith(".pub"):
+            continue
+        if path.endswith("/.ssh") and mode != "700":
+            bad_ssh_perms.append((path, mode, "700"))
+        elif not path.endswith("/.ssh") and mode not in ("600", "400"):
+            bad_ssh_perms.append((path, mode, "600"))
+
+    if bad_ssh_perms:
+        cmds = [f"chmod {expected} '{p}'" for p, _, expected in bad_ssh_perms]
+        findings.append(
+            Finding(
+                id="perm-user-ssh-keys",
+                category="permissions",
+                severity=Severity.HIGH,
+                title="Permissions trop larges sur ~/.ssh ou des clés privées",
+                summary="Des fichiers de clés SSH personnels sont lisibles par le groupe ou d'autres utilisateurs.",
+                evidence="\n".join(f"{p} : {m} (attendu {e})" for p, m, e in bad_ssh_perms),
+                explanation="Des clés privées SSH mal protégées peuvent être copiées par un autre utilisateur local ou un processus compromis.",
+                recommendation="Appliquer chmod 700 sur ~/.ssh et chmod 600 sur les clés privées / authorized_keys.",
+                remediation=RemediationAction(
+                    id="fix-user-ssh-perms",
+                    title="Restreindre les permissions de ~/.ssh",
+                    description="Applique les permissions strictes OpenSSH sur ~/.ssh et ses clés privées.",
+                    commands=cmds,
+                    files_affected=[p for p, _, _ in bad_ssh_perms],
+                    risk_level=RiskLevel.LOW,
+                    requires_root=False,
+                ),
+            )
+        )
+
+    # 4. NOPASSWD sudoers (when readable)
+    sudoers_res = executor.run(
+        "grep -rnE '^[^#].*NOPASSWD:[[:space:]]*ALL' /etc/sudoers /etc/sudoers.d/ 2>/dev/null || true"
+    )
+    if sudoers_res.stdout.strip():
+        findings.append(
+            Finding(
+                id="users-sudo-nopasswd",
+                category="users",
+                severity=Severity.HIGH,
+                title="Règle sudo NOPASSWD: ALL détectée",
+                summary="Un utilisateur ou groupe peut exécuter n'importe quelle commande root sans mot de passe.",
+                evidence=sudoers_res.stdout.strip()[:500],
+                explanation=(
+                    "Si une session utilisateur ou un script est compromis, l'attaquant peut "
+                    "passer root instantanément sans connaître le mot de passe."
+                ),
+                recommendation="Exiger un mot de passe pour sudo ou limiter NOPASSWD aux seules commandes nécessaires via visudo.",
+            )
+        )
+
+    return findings
+
+
+def check_risky_services(executor: CommandExecutor) -> list[Finding]:
+    """Inspect active systemd services for legacy or unnecessarily exposed daemons."""
+    findings: list[Finding] = []
+    res = executor.run(
+        "systemctl list-units --type=service,socket --state=running,listening --no-pager --no-legend 2>/dev/null"
+    )
+    if not res.ok or not res.stdout.strip():
+        return findings
+
+    active_units: set[str] = set()
+    for line in res.stdout.splitlines():
+        match = re.match(r"^\s*([A-Za-z0-9@._-]+\.(?:service|socket))\b", line)
+        if match:
+            active_units.add(match.group(1))
+
+    for unit, (severity, desc) in LEGACY_RISKY_SERVICES.items():
+        if unit in active_units:
+            findings.append(
+                Finding(
+                    id=f"service-{unit.replace('.', '-')}",
+                    category="services",
+                    severity=severity,
+                    title=f"Service potentiellement risqué ou inutile actif : {unit}",
+                    summary=desc,
+                    evidence=f"Unité systemd active : {unit}",
+                    explanation=f"Le service {unit} augmente la surface d'attaque réseau. {desc}",
+                    recommendation=f"Si vous n'utilisez pas {unit}, désactivez-le avec systemctl disable --now {unit}.",
+                    remediation=RemediationAction(
+                        id=f"fix-disable-{unit.replace('.', '-')}",
+                        title=f"Arrêter et désactiver {unit}",
+                        description=f"Arrête immédiatement {unit} et empêche son démarrage automatique.",
+                        commands=[f"systemctl disable --now {unit}"],
+                        files_affected=[],
+                        risk_level=RiskLevel.MEDIUM,
+                        requires_root=True,
+                        crash_warning=f"Arrêter {unit} coupera la fonctionnalité associée (ex. impression réseau ou partage).",
+                        rollback_hint=f"systemctl enable --now {unit}",
+                    ),
+                )
+            )
+
+    return findings
+
+
+def run_hardening_collectors(executor: CommandExecutor, os_info: OSInfo) -> list[Finding]:
+    """Run all deterministic system hardening checks and return findings."""
+    findings: list[Finding] = []
+    findings.extend(check_ssh_hardening(executor, os_info))
+    findings.extend(check_firewall(executor, os_info))
+    findings.extend(check_mac(executor, os_info))
+    findings.extend(check_auto_updates(executor, os_info))
+    findings.extend(check_kernel_sysctl(executor))
+    findings.extend(check_permissions_and_users(executor))
+    findings.extend(check_risky_services(executor))
+    return findings

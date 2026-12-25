@@ -1,0 +1,1148 @@
+"""Sentinux CLI — Complete command-line security auditor for Ubuntu, Debian & Fedora."""
+
+import os
+from pathlib import Path
+from typing import Optional
+
+import typer
+from rich import box
+from rich.console import Console
+from rich.panel import Panel
+from rich.prompt import Confirm, Prompt
+from rich.table import Table
+
+from sentinux import __version__
+from sentinux.ai.analyzer import preview_ai_payload
+from sentinux.ai.provider import list_available_models, list_ollama_models, test_ai_connection
+from sentinux.audit_service import (
+    acknowledge_report_finding,
+    export_report_markdown,
+    list_saved_reports,
+    load_report,
+    reset_report_finding,
+    run_full_audit,
+)
+from sentinux.collectors.hardware import collect_hardware_info
+from sentinux.collectors.network import collect_network_audit
+from sentinux.config import load_default_ai_config
+from sentinux.executors import create_executor
+from sentinux.i18n import (
+    LANGUAGE_ORDER,
+    SUPPORTED_LANGUAGES,
+    detect_system_language,
+    get_active_language,
+    set_active_language,
+    t,
+)
+from sentinux.known_findings import load_known_store
+from sentinux.models import (
+    AIConfig,
+    AIProviderType,
+    AuditOptions,
+    AuditReport,
+    HardwareInfo,
+    NetworkAuditResult,
+    Severity,
+    TargetConfig,
+    TargetMode,
+)
+from sentinux.script_generator import (
+    generate_remediation_script,
+    list_generated_scripts,
+    load_generated_script,
+)
+from sentinux.secrets_vault import delete_api_key, list_stored_providers, store_api_key
+
+app = typer.Typer(
+    name="sentinux",
+    help="Sentinux — Auditeur et assistant de sécurité Linux (Ubuntu/Debian/Fedora) avec IA locale ou API.",
+    no_args_is_help=True,
+)
+console = Console()
+
+SEV_STYLE: dict[Severity, str] = {
+    Severity.CRITICAL: "bold red",
+    Severity.HIGH: "red",
+    Severity.MEDIUM: "yellow",
+    Severity.LOW: "cyan",
+    Severity.INFO: "dim",
+    Severity.KNOWN: "bold green",
+}
+
+
+def _build_target(
+    ssh: Optional[str],
+    ssh_port: int,
+    ssh_key: Optional[str],
+    ssh_password: Optional[str],
+    use_sudo: bool,
+    sudo_password: Optional[str] = None,
+    ask_ssh_pass: bool = False,
+    ask_sudo_pass: bool = False,
+) -> TargetConfig:
+    resolved_ssh_pw = ssh_password
+    if ssh and ask_ssh_pass and not resolved_ssh_pw:
+        resolved_ssh_pw = Prompt.ask("Mot de passe SSH (saisie masquée)", password=True)
+
+    resolved_sudo_pw = sudo_password
+    if (use_sudo or ask_sudo_pass) and ask_sudo_pass and not resolved_sudo_pw:
+        resolved_sudo_pw = Prompt.ask("Mot de passe sudo (saisie masquée)", password=True)
+        use_sudo = True
+
+    if not ssh:
+        return TargetConfig(
+            mode=TargetMode.LOCAL,
+            use_sudo=use_sudo,
+            sudo_password=resolved_sudo_pw,
+        )
+
+    if "@" in ssh:
+        username, host = ssh.split("@", 1)
+    else:
+        username, host = None, ssh
+    return TargetConfig(
+        mode=TargetMode.SSH,
+        host=host,
+        port=ssh_port,
+        username=username,
+        key_path=ssh_key,
+        password=resolved_ssh_pw,
+        use_sudo=use_sudo,
+        sudo_password=resolved_sudo_pw,
+    )
+
+
+def _render_hardware_details(hw: HardwareInfo, title_label: str) -> None:
+    """Render full PC/server hardware specifications (BIOS, CPU, RAM, disks, mounts, GPU, net, battery)."""
+    machine = " ".join(x for x in (hw.vendor, hw.product_version, f"({hw.model_name})" if hw.model_name else "") if x)
+    cpu_freq: list[str] = []
+    if hw.cpu_cur_mhz:
+        cpu_freq.append(f"actuelle {hw.cpu_cur_mhz / 1000:.2f} GHz")
+    if hw.cpu_min_mhz and hw.cpu_max_mhz:
+        cpu_freq.append(f"plage {hw.cpu_min_mhz / 1000:.2f}–{hw.cpu_max_mhz / 1000:.2f} GHz")
+    caches = " · ".join(
+        f"{lbl}: {val}"
+        for lbl, val in (("L1", hw.cpu_cache_l1), ("L2", hw.cpu_cache_l2), ("L3", hw.cpu_cache_l3))
+        if val
+    )
+    ram_extra = f" ({hw.ram_type} {hw.ram_speed})".strip() if (hw.ram_type or hw.ram_speed) else ""
+
+    lines = [
+        f"[bold]Machine :[/bold] {machine or hw.hostname}   [dim]{hw.chassis_type}[/dim]",
+        f"[bold]Carte mère :[/bold] {hw.board_vendor} {hw.board_name}".strip(),
+        f"[bold]BIOS / UEFI :[/bold] {hw.bios_vendor} [cyan]{hw.bios_version or '?'}[/cyan] (date : [cyan]{hw.bios_date or '?'}[/cyan]) | "
+        f"{hw.boot_mode} | Secure Boot : {hw.secure_boot} | TPM : {hw.tpm_version}",
+        f"[bold]Système :[/bold] {hw.os_name or '?'} | Noyau {hw.kernel} ({hw.arch}) | Uptime : {hw.uptime_human or '?'} | Charge : {hw.load_avg or '?'}",
+        f"[bold]Date système :[/bold] {hw.system_time or '?'}"
+        + (f" | Bureau : {hw.desktop_env} ({hw.display_server})" if hw.desktop_env else ""),
+        f"[bold]CPU :[/bold] {hw.cpu_model or '?'} — {hw.cpu_cores} cœurs / {hw.cpu_threads} threads"
+        + (f" ({', '.join(cpu_freq)})" if cpu_freq else "")
+        + (f" | Temp : {hw.cpu_temp_c} °C" if hw.cpu_temp_c is not None else ""),
+    ]
+    if caches or hw.cpu_virtualization:
+        extra_cpu = []
+        if caches:
+            extra_cpu.append(f"Caches : {caches}")
+        if hw.cpu_virtualization:
+            extra_cpu.append(f"Virtualisation : {hw.cpu_virtualization}")
+        lines.append(f"[bold]CPU détails :[/bold] {' | '.join(extra_cpu)}")
+    lines.extend(
+        [
+            f"[bold]RAM :[/bold] {hw.ram_used_gb} / {hw.ram_total_gb} Go ({hw.ram_percent}%) {ram_extra}"
+            + (f" | Swap : {hw.swap_used_gb}/{hw.swap_total_gb} Go" if hw.swap_total_gb else ""),
+            f"[bold]GPU :[/bold] {', '.join(hw.gpus) or 'non détecté'}",
+        ]
+    )
+    console.print(Panel("\n".join(lines), title=f"Caractéristiques PC — {title_label}", border_style="cyan"))
+
+    if hw.ram_modules:
+        rt = Table(title="Barrettes RAM (dmidecode)", box=box.SIMPLE_HEAD)
+        rt.add_column("Emplacement")
+        rt.add_column("Capacité")
+        rt.add_column("Type")
+        rt.add_column("Vitesse")
+        rt.add_column("Format")
+        rt.add_column("Fabricant")
+        for m in hw.ram_modules:
+            rt.add_row(
+                m.locator,
+                f"{m.size_gb} Go",
+                m.memory_type or "-",
+                m.speed_mts or "-",
+                m.form_factor or "-",
+                m.manufacturer or "-",
+            )
+        console.print(rt)
+    elif hw.ram_details_note:
+        console.print(f"[dim]Note RAM : {hw.ram_details_note}[/dim]")
+
+    if hw.disks:
+        dt = Table(title="Stockage & Disques", box=box.SIMPLE_HEAD)
+        dt.add_column("Périphérique")
+        dt.add_column("Type")
+        dt.add_column("Transport")
+        dt.add_column("Taille")
+        dt.add_column("Modèle")
+        dt.add_column("Chiffrement")
+        dt.add_column("Montages")
+        for d in hw.disks:
+            dt.add_row(
+                d.name,
+                d.disk_type,
+                d.transport or "-",
+                f"{d.size_gb} Go",
+                d.model,
+                "[green]LUKS[/green]" if d.encrypted_luks else "[dim]Non[/dim]",
+                ", ".join(d.mountpoints) or "-",
+            )
+        console.print(dt)
+
+    if hw.mounts:
+        mt = Table(title="Partitions montées", box=box.SIMPLE_HEAD)
+        mt.add_column("Montage")
+        mt.add_column("Système de fichiers")
+        mt.add_column("Type")
+        mt.add_column("Utilisé / Total")
+        mt.add_column("Libre")
+        for mp in hw.mounts[:15]:
+            mt.add_row(
+                mp.mountpoint,
+                mp.filesystem,
+                mp.fstype,
+                f"{mp.used_gb} / {mp.size_gb} Go ({mp.used_percent:.0f}%)",
+                f"{mp.avail_gb} Go",
+            )
+        console.print(mt)
+
+    if hw.network_interfaces:
+        nt = Table(title=f"Interfaces réseau matérielles ({len(hw.network_interfaces)})", box=box.SIMPLE_HEAD)
+        nt.add_column("Interface")
+        nt.add_column("Type")
+        nt.add_column("État")
+        nt.add_column("IPv4")
+        nt.add_column("Débit")
+        for iface in hw.network_interfaces[:15]:
+            st = "[green]UP[/green]" if iface.state == "UP" else f"[dim]{iface.state}[/dim]"
+            nt.add_row(iface.name, iface.kind, st, iface.ipv4 or "-", iface.speed_mbps or "-")
+        console.print(nt)
+
+    if hw.batteries:
+        for b in hw.batteries:
+            health = f" | Santé : {b.health_percent}%" if b.health_percent is not None else ""
+            cyc = f" | Cycles : {b.cycle_count}" if b.cycle_count is not None else ""
+            console.print(f"[bold]Batterie {b.name} :[/bold] {b.capacity_percent}% ({b.status}){health}{cyc}")
+
+
+def _render_network_details(net: NetworkAuditResult, title_label: str) -> None:
+    """Render full network audit details (DNS, active connections, listening ports, leak alerts)."""
+    exposed_count = sum(1 for s in net.listening_sockets if s.exposed_externally)
+    console.print(
+        Panel(
+            f"Mode : [bold]{net.capture_mode}[/bold] ({net.capture_duration_seconds}s) | "
+            f"Ports en écoute : [bold]{len(net.listening_sockets)}[/bold] (exposés : [bold]{exposed_count}[/bold]) | "
+            f"Connexions : [bold]{len(net.connections)}[/bold] | "
+            f"Alertes fuites : [bold red]{len(net.leak_alerts)}[/bold red]\n"
+            f"Serveurs DNS : {', '.join(net.dns_servers) or 'non détectés'}",
+            title=f"Analyse Réseau — {title_label}",
+            border_style="blue",
+        )
+    )
+
+    if net.leak_alerts:
+        for alert in net.leak_alerts:
+            console.print(
+                f"  [bold red]FUITE SENSIBLE [{alert.leak_type}][/bold red] {alert.source} -> {alert.destination} "
+                f"| {alert.description} [dim](masqué : {alert.redacted_sample})[/dim]"
+            )
+
+    if net.dns_queries_observed:
+        domains = ", ".join(net.dns_queries_observed[:30])
+        more = f" (+{len(net.dns_queries_observed) - 30})" if len(net.dns_queries_observed) > 30 else ""
+        console.print(f"[bold]Requêtes DNS observées :[/bold] {domains}{more}")
+
+    if net.connections:
+        ct = Table(title=f"Connexions Entrantes & Sortantes ({len(net.connections)})", box=box.SIMPLE_HEAD)
+        ct.add_column("Sens")
+        ct.add_column("Processus")
+        ct.add_column("Local")
+        ct.add_column("Destination")
+        ct.add_column("Portée")
+        ct.add_column("Chiffré")
+        ct.add_column("Alerte")
+        for c in net.connections[:50]:
+            ct.add_row(
+                "ENTRANT" if c.direction == "inbound" else "SORTANT",
+                f"{c.process_name} ({c.pid or '?'})",
+                f"{c.local_address}:{c.local_port}",
+                f"{c.remote_address}:{c.remote_port}",
+                "LAN" if c.is_private_ip else "[yellow]PUBLIC[/yellow]",
+                "[green]TLS/SSH[/green]" if c.is_encrypted_protocol else "[yellow]Clair/Inconnu[/yellow]",
+                f"[red]{c.suspicious_reason}[/red]" if c.suspicious_reason else "[dim]OK[/dim]",
+            )
+        console.print(ct)
+
+    if net.listening_sockets:
+        st = Table(title=f"Ports en écoute ({len(net.listening_sockets)})", box=box.SIMPLE_HEAD)
+        st.add_column("Proto")
+        st.add_column("Adresse:Port")
+        st.add_column("Processus (PID)")
+        st.add_column("Exposition")
+        for s in net.listening_sockets[:50]:
+            exp = "[bold red]EXPOSÉ[/bold red]" if s.exposed_externally else "[green]Localhost[/green]"
+            st.add_row(s.protocol.upper(), f"{s.local_address}:{s.local_port}", f"{s.process_name} ({s.pid or '?'})", exp)
+        console.print(st)
+
+    for note in net.notes:
+        console.print(f"[dim]Note : {note}[/dim]")
+
+
+def _render_cves_table(report: AuditReport) -> None:
+    if not report.vulnerabilities:
+        console.print("[green]Aucune CVE connue détectée dans les paquets analysés.[/green]")
+        return
+    ct = Table(title=f"Vulnérabilités CVE détectées ({len(report.vulnerabilities)})", box=box.ROUNDED)
+    ct.add_column("Sévérité", width=10)
+    ct.add_column("Paquet")
+    ct.add_column("Version")
+    ct.add_column("CVE", no_wrap=True)
+    ct.add_column("Résumé")
+    for v in report.vulnerabilities:
+        style = SEV_STYLE.get(v.severity, "white")
+        ct.add_row(
+            f"[{style}]{v.severity.value.upper()}[/{style}]",
+            v.package_name,
+            v.installed_version,
+            v.cve_id,
+            v.summary,
+        )
+    console.print(ct)
+
+
+def _render_report_summary(
+    report: AuditReport,
+    *,
+    severity_filter: str = "all",
+    search_query: str = "",
+    show_details: bool = False,
+) -> None:
+    grade_color = {
+        "A": "bold green",
+        "B": "green",
+        "C": "yellow",
+        "D": "orange1",
+        "F": "bold red",
+    }.get(report.risk_grade, "white")
+
+    hw_line = ""
+    if report.hardware:
+        hw = report.hardware
+        machine = " ".join(x for x in (hw.vendor, hw.product_version or hw.model_name) if x)
+        speed = f"{hw.cpu_max_mhz / 1000:.2f} GHz" if hw.cpu_max_mhz else (f"{hw.cpu_cur_mhz / 1000:.2f} GHz" if hw.cpu_cur_mhz else "?")
+        disks = ", ".join(f"{d.disk_type} {d.size_gb} Go" for d in hw.disks[:3]) or "?"
+        hw_line = (
+            f"\n[bold]Matériel :[/bold] {machine or hw.hostname} | BIOS {hw.bios_version or '?'} ({hw.bios_date or '?'}) | "
+            f"CPU {hw.cpu_cores}C/{hw.cpu_threads}T ({speed}) | RAM {hw.ram_total_gb} Go | {disks}"
+        )
+
+    crit_high = sum(1 for f in report.findings if f.severity in (Severity.CRITICAL, Severity.HIGH))
+    known_n = sum(1 for f in report.findings if f.is_known)
+    cve_n = len(report.vulnerabilities)
+    header = (
+        f"[bold]Cible :[/bold] {report.target_label}   "
+        f"[bold]OS :[/bold] {report.os_info.distro_name} ({report.os_info.kernel})\n"
+        f"[bold]Outils :[/bold] paquets={report.os_info.package_manager} | "
+        f"pare-feu={report.os_info.firewall_tool} | MAC={report.os_info.mac_system}{hw_line}\n"
+        f"[bold]Score :[/bold] [{grade_color}]{report.security_score}/100 (Note {report.risk_grade})[/{grade_color}]   "
+        f"[bold]Critique/Élevé :[/bold] {crit_high}   [bold]Connues :[/bold] {known_n}   "
+        f"[bold]CVE :[/bold] {cve_n}   [bold]ID Rapport :[/bold] {report.report_id}"
+    )
+    console.print(Panel(header, title="Bilan de Sécurité Sentinux", border_style="cyan"))
+
+    if report.ai_summary:
+        ai_lines = [report.ai_summary.executive_summary]
+        if report.ai_summary.top_priorities:
+            ai_lines.append("\n[bold]Priorités :[/bold]")
+            for item in report.ai_summary.top_priorities:
+                ai_lines.append(f"  • {item}")
+        if report.ai_summary.network_assessment:
+            ai_lines.append(f"\n[bold]Réseau :[/bold] {report.ai_summary.network_assessment}")
+        if report.ai_summary.raw_error:
+            ai_lines.append(f"\n[yellow]Note IA :[/yellow] {report.ai_summary.raw_error}")
+        shield_info = (
+            f" — anonymisé ({report.ai_summary.redactions_count} élément(s) masqué(s))"
+            if report.ai_summary.scrubbed
+            else ""
+        )
+        title = f"Analyse IA ({report.ai_summary.provider_used} / {report.ai_summary.model_used}{shield_info})"
+        console.print(Panel("\n".join(ai_lines), title=title, border_style="magenta"))
+
+    sev_norm = severity_filter.strip().lower()
+    q_norm = search_query.strip().lower()
+    filtered = []
+    for f in report.findings:
+        if sev_norm and sev_norm != "all" and f.severity.value != sev_norm:
+            continue
+        if q_norm:
+            hay = f"{f.id} {f.title} {f.category} {f.summary} {f.explanation} {f.known_reason}".lower()
+            if q_norm not in hay:
+                continue
+        filtered.append(f)
+
+    table = Table(
+        title=f"Problèmes détectés ({len(filtered)}/{len(report.findings)})",
+        box=box.ROUNDED,
+        show_lines=True,
+    )
+    table.add_column("#", style="dim", width=3)
+    table.add_column("Sévérité", width=10)
+    table.add_column("Catégorie", width=12)
+    table.add_column("Problème & Explication")
+    table.add_column("Correctif", width=16)
+
+    for idx, f in enumerate(filtered, 1):
+        style = SEV_STYLE.get(f.severity, "white")
+        sev_label = "CONNU" if f.severity == Severity.KNOWN else f.severity.value.upper()
+        known_line = ""
+        if f.is_known:
+            orig = f.original_severity.value.upper() if f.original_severity else "?"
+            reason_txt = f" — Motif : {f.known_reason}" if f.known_reason else ""
+            known_line = f"\n[green]Validé comme connu (origine: {orig}{reason_txt})[/green]"
+        extra_lines = ""
+        if show_details:
+            parts: list[str] = []
+            if f.explanation and f.explanation != f.summary:
+                parts.append(f"Explication : {f.explanation}")
+            if f.recommendation:
+                parts.append(f"Recommandation : {f.recommendation}")
+            if f.evidence:
+                parts.append(f"Preuve : {f.evidence[:300]}")
+            action = f.ai_remediation or f.remediation
+            if action and action.commands:
+                parts.append(f"Commandes ({action.source}) : {'; '.join(action.commands)}")
+                if action.crash_warning:
+                    parts.append(f"Attention : {action.crash_warning}")
+            if parts:
+                extra_lines = "\n[dim]" + "\n".join(parts) + "[/dim]"
+        detail = f"[bold]{f.title}[/bold] [dim]({f.id})[/dim]\n[dim]{f.ai_explanation or f.summary}[/dim]{known_line}{extra_lines}"
+        action = f.ai_remediation or f.remediation
+        fix_label = (
+            "[green]Ignoré (connu)[/green]"
+            if f.is_known
+            else (
+                f"[green]Script ({action.risk_level.value})[/green]"
+                if action
+                else "[dim]Manuel / IA[/dim]"
+            )
+        )
+        table.add_row(str(idx), f"[{style}]{sev_label}[/{style}]", f.category, detail, fix_label)
+
+    if filtered:
+        console.print(table)
+    elif report.findings:
+        console.print("[dim]Aucun problème ne correspond aux filtres appliqués.[/dim]")
+    else:
+        console.print("[bold green]Aucun problème majeur détecté ![/bold green]")
+
+    if report.network:
+        net = report.network
+        net_panel = (
+            f"Mode : [bold]{net.capture_mode}[/bold] ({net.capture_duration_seconds}s) | "
+            f"Ports en écoute : [bold]{len(net.listening_sockets)}[/bold] | "
+            f"Connexions actives : [bold]{len(net.connections)}[/bold] | "
+            f"Alertes fuite en clair : [bold red]{len(net.leak_alerts)}[/bold red]\n"
+            f"Serveurs DNS : {', '.join(net.dns_servers) or 'non détectés'}"
+        )
+        console.print(Panel(net_panel, title="État Réseau Entrant & Sortant", border_style="blue"))
+        for alert in net.leak_alerts[:10]:
+            console.print(
+                f"  [bold red]FUITE ({alert.leak_type})[/bold red] -> {alert.destination} "
+                f"[dim](échantillon masqué : {alert.redacted_sample})[/dim]"
+            )
+
+
+def _interactive_script_flow(
+    report: AuditReport,
+    ai_config: AIConfig,
+    output: Optional[Path] = None,
+    use_ai: bool = True,
+) -> None:
+    """Let the admin choose findings and generate a commented Bash script (read-only)."""
+    active = [f for f in report.findings if not f.is_known]
+    if not active:
+        console.print("[green]Aucun problème actif à corriger.[/green]")
+        return
+
+    console.print("\n[bold cyan]Sélection des problèmes à inclure dans le script de correction (lecture seule) :[/bold cyan]")
+    for idx, f in enumerate(active, 1):
+        console.print(f"  [{idx}] ({f.severity.value.upper()}) {f.title} [dim]({f.id})[/dim]")
+
+    raw_choice = Prompt.ask(
+        "\nEntrez les numéros séparés par des virgules (ex: 1,3), 'all' ou 'q' pour quitter",
+        default="all",
+    ).strip()
+    if raw_choice.lower() in ("q", "quit", ""):
+        return
+
+    selected_ids: list[str] = []
+    if raw_choice.lower() == "all":
+        selected_ids = [f.id for f in active]
+    else:
+        for token in raw_choice.split(","):
+            token = token.strip()
+            if token.isdigit():
+                i = int(token) - 1
+                if 0 <= i < len(active):
+                    selected_ids.append(active[i].id)
+
+    if not selected_ids:
+        console.print("[yellow]Aucun problème valide sélectionné.[/yellow]")
+        return
+
+    effective_ai = use_ai and ai_config.provider != AIProviderType.NONE
+    with console.status("[bold cyan]Génération du script de correction...[/bold cyan]"):
+        record = generate_remediation_script(
+            report,
+            selected_ids,
+            ai_config=ai_config,
+            use_ai=effective_ai,
+            output_path=output,
+        )
+
+    console.print(
+        Panel(
+            f"[bold green]Script généré (Sentinux n'a rien modifié sur le système) :[/bold green]\n"
+            f"  Fichier : [cyan]{record.script_path}[/cyan]\n"
+            f"  Tester sans modifier : [bold]sudo bash {record.script_path} --dry-run[/bold]\n"
+            f"  Exécuter après relecture : [bold]sudo bash {record.script_path}[/bold]",
+            title="Script de correction prêt",
+            border_style="green",
+        )
+    )
+
+
+@app.command()
+def version() -> None:
+    """Affiche la version de Sentinux."""
+    console.print(f"Sentinux v{__version__}")
+
+
+@app.command()
+def lang(
+    code: Optional[str] = typer.Argument(
+        None,
+        help="Code langue à enregistrer : en, fr, es, de (laisser vide pour afficher la langue active).",
+    ),
+) -> None:
+    """Affiche ou définit la langue par défaut de Sentinux (en, fr, es, de)."""
+    if not code:
+        active = get_active_language()
+        sys_lang = detect_system_language()
+        choices = ", ".join(f"{c} ({SUPPORTED_LANGUAGES[c]})" for c in LANGUAGE_ORDER)
+        console.print(
+            f"[bold]Langue active :[/bold] [cyan]{active}[/cyan] ({SUPPORTED_LANGUAGES.get(active, active)})\n"
+            f"[bold]Langue détectée du système :[/bold] {sys_lang} ({SUPPORTED_LANGUAGES.get(sys_lang, sys_lang)})\n"
+            f"[dim]Langues supportées : {choices}[/dim]"
+        )
+        return
+
+    norm = code.strip().lower().replace("-", "_").split("_")[0]
+    if norm not in SUPPORTED_LANGUAGES:
+        console.print(
+            f"[red]Langue non supportée : {code}[/red]. Valeurs acceptées : {', '.join(LANGUAGE_ORDER)}."
+        )
+        raise typer.Exit(code=1)
+    saved = set_active_language(norm, persist=True)
+    console.print(
+        f"[green]Langue enregistrée :[/green] {saved} ({SUPPORTED_LANGUAGES[saved]})"
+    )
+
+
+@app.command()
+def audit(
+    ssh: Optional[str] = typer.Option(None, "--ssh", help="Cible distante au format user@host."),
+    ssh_port: int = typer.Option(22, "--ssh-port", help="Port SSH distant."),
+    ssh_key: Optional[str] = typer.Option(None, "--ssh-key", help="Chemin vers la clé privée SSH."),
+    ssh_password: Optional[str] = typer.Option(None, "--ssh-password", help="Mot de passe SSH (préférer clé ou --ask-ssh-pass)."),
+    ask_ssh_pass: bool = typer.Option(False, "--ask-ssh-pass", help="Demander le mot de passe SSH de façon masquée."),
+    use_sudo: bool = typer.Option(False, "--sudo", help="Utiliser sudo pour les sondes privilégiées."),
+    sudo_password: Optional[str] = typer.Option(None, "--sudo-password", help="Mot de passe sudo (préférer --ask-sudo-pass)."),
+    ask_sudo_pass: bool = typer.Option(False, "--ask-sudo-pass", help="Demander le mot de passe sudo de façon masquée."),
+    ai_provider: AIProviderType = typer.Option(
+        AIProviderType.NONE,
+        "--ai-provider",
+        help="Fournisseur IA : ollama, openai, anthropic, gemini, mistral, openrouter, custom, none.",
+    ),
+    ai_model: Optional[str] = typer.Option(None, "--ai-model", help="Modèle IA à utiliser."),
+    ai_url: Optional[str] = typer.Option(None, "--ai-url", help="URL du serveur IA local ou endpoint custom."),
+    ai_key: Optional[str] = typer.Option(None, "--ai-key", help="Clé API (sinon lue depuis le coffre chiffré ou l'environnement)."),
+    ai_auth_header: Optional[str] = typer.Option(None, "--ai-auth-header", help="En-tête HTTP d'authentification personnalisé (ex. Authorization, X-API-Key)."),
+    ai_auth_scheme: Optional[str] = typer.Option(None, "--ai-auth-scheme", help="Préfixe d'authentification HTTP (ex. Bearer ou vide)."),
+    no_scrub: bool = typer.Option(False, "--no-scrub", help="Désactive l'anonymisation pour une IA locale (jamais recommandé en cloud)."),
+    strict_cloud: bool = typer.Option(True, "--strict-cloud/--no-strict-cloud", help="Mode Cloud Strict : n'envoie pas les preuves brutes ni les domaines DNS à une IA en ligne."),
+    no_hardening: bool = typer.Option(False, "--no-hardening", help="Désactive les sondes de durcissement système (SSH, pare-feu, sysctl, etc.)."),
+    no_packages: bool = typer.Option(False, "--no-packages", help="Désactive l'audit des paquets logiciels (APT/DNF)."),
+    no_cve: bool = typer.Option(False, "--no-cve", help="Désactive la consultation CVE OSV.dev."),
+    no_network: bool = typer.Option(False, "--no-network", help="Désactive l'analyse réseau entrant/sortant."),
+    network_capture: int = typer.Option(
+        0,
+        "--network-capture",
+        min=0,
+        max=60,
+        help="Durée (en secondes) d'écoute réseau entrant/sortant pour détecter des fuites en clair.",
+    ),
+    export_md: Optional[Path] = typer.Option(None, "--export-md", help="Exporte le rapport au format Markdown."),
+    output_script: Optional[Path] = typer.Option(None, "--output-script", help="Génère un script Bash (.sh) pour tous les problèmes actifs (lecture seule)."),
+    interactive_script: bool = typer.Option(False, "--interactive-script", help="Sélectionner interactivement les problèmes pour générer un script Bash après l'audit."),
+    lang_code: Optional[str] = typer.Option(None, "--lang", help="Langue (en, fr, es, de). Par défaut : langue du système."),
+    accept_risk: bool = typer.Option(False, "--accept-risk", help="Confirme l'avertissement sans invite interactive."),
+) -> None:
+    """Lance un audit complet de sécurité sur le PC local ou un serveur distant."""
+    active_lang = set_active_language(lang_code, persist=False) if lang_code else get_active_language()
+    console.print(Panel(t("audit_risk_warning", lang=active_lang), title=t("scan_risk_title", lang=active_lang), border_style="yellow"))
+    if not accept_risk:
+        if not Confirm.ask("Avez-vous pris conscience de ces risques et souhaitez-vous lancer l'audit ?", default=False):
+            console.print("[dim]Audit annulé.[/dim]")
+            raise typer.Exit(code=0)
+
+    target = _build_target(
+        ssh,
+        ssh_port,
+        ssh_key,
+        ssh_password,
+        use_sudo,
+        sudo_password=sudo_password,
+        ask_ssh_pass=ask_ssh_pass,
+        ask_sudo_pass=ask_sudo_pass,
+    )
+    ai_config = load_default_ai_config(
+        provider=ai_provider,
+        model=ai_model,
+        base_url=ai_url,
+        api_key=ai_key,
+        privacy_scrub=not no_scrub,
+        language=active_lang,
+        auth_header_name=ai_auth_header,
+        auth_scheme=ai_auth_scheme,
+        strict_cloud_mode=strict_cloud,
+    )
+    options = AuditOptions(
+        include_hardening=not no_hardening,
+        include_packages=not no_packages,
+        include_cve_lookup=not no_cve,
+        include_network=not no_network,
+        network_capture_seconds=network_capture,
+        ask_ai=ai_config.provider != AIProviderType.NONE,
+        risk_acknowledged=True,
+    )
+
+    with console.status("[bold cyan]Audit en cours...[/bold cyan]") as status:
+        def _progress(msg: str, pct: int) -> None:
+            status.update(f"[bold cyan][{pct}%][/bold cyan] {msg}")
+
+        report = run_full_audit(target, ai_config, options, progress_callback=_progress)
+
+    _render_report_summary(report)
+
+    if export_md:
+        export_md.write_text(export_report_markdown(report), encoding="utf-8")
+        console.print(f"[green]Rapport Markdown exporté :[/green] {export_md}")
+
+    if interactive_script:
+        _interactive_script_flow(report, ai_config, output=output_script)
+    elif output_script:
+        active_ids = [f.id for f in report.findings if not f.is_known]
+        record = generate_remediation_script(
+            report,
+            active_ids,
+            ai_config=ai_config,
+            use_ai=ai_config.provider != AIProviderType.NONE,
+            output_path=output_script,
+        )
+        console.print(
+            f"[green]Script Bash de correction généré (non exécuté) :[/green] {record.script_path}\n"
+            f"[dim]Simulation : sudo bash {record.script_path} --dry-run[/dim]"
+        )
+
+
+@app.command()
+def show(
+    report_ref: str = typer.Argument("latest", help="ID du rapport, chemin audit-*.json ou 'latest' (dernier rapport)."),
+    severity: str = typer.Option("all", "--severity", help="Filtrer les failles : all, critical, high, medium, low, info, known."),
+    search: str = typer.Option("", "--search", "-s", help="Rechercher un mot-clé dans les failles."),
+    details: bool = typer.Option(False, "--details", "-d", help="Afficher les détails techniques, preuves et commandes."),
+    cves: bool = typer.Option(False, "--cves", help="Afficher le tableau détaillé des CVE."),
+    network_section: bool = typer.Option(False, "--network", help="Afficher l'analyse réseau complète (ports, connexions, DNS, fuites)."),
+    hardware: bool = typer.Option(False, "--hardware", help="Afficher les caractéristiques matérielles capturées."),
+    all_sections: bool = typer.Option(False, "--all", "-a", help="Afficher toutes les sections (détails, CVE, réseau, matériel)."),
+    export_md: Optional[Path] = typer.Option(None, "--export-md", help="Exporter ce rapport au format Markdown."),
+) -> None:
+    """Consulte un rapport d'audit sauvegardé (failles filtrées, CVE, réseau, matériel, export Markdown)."""
+    try:
+        report = load_report(report_ref)
+    except FileNotFoundError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=1) from exc
+
+    _render_report_summary(
+        report,
+        severity_filter=severity,
+        search_query=search,
+        show_details=details or all_sections,
+    )
+    if cves or all_sections:
+        _render_cves_table(report)
+    if (network_section or all_sections) and report.network:
+        _render_network_details(report.network, report.target_label)
+    if (hardware or all_sections) and report.hardware:
+        _render_hardware_details(report.hardware, report.target_label)
+    if export_md:
+        export_md.write_text(export_report_markdown(report), encoding="utf-8")
+        console.print(f"[green]Rapport Markdown exporté :[/green] {export_md}")
+
+
+@app.command()
+def network(
+    duration: int = typer.Option(10, "--duration", min=0, max=60, help="Durée d'analyse trafic en secondes."),
+    ssh: Optional[str] = typer.Option(None, "--ssh", help="Serveur distant user@host."),
+    ssh_port: int = typer.Option(22, "--ssh-port"),
+    ssh_key: Optional[str] = typer.Option(None, "--ssh-key"),
+    ssh_password: Optional[str] = typer.Option(None, "--ssh-password", help="Mot de passe SSH."),
+    ask_ssh_pass: bool = typer.Option(False, "--ask-ssh-pass", help="Demander le mot de passe SSH de façon masquée."),
+    use_sudo: bool = typer.Option(False, "--sudo", help="Recommandé pour l'inspection tcpdump des paquets en clair."),
+    sudo_password: Optional[str] = typer.Option(None, "--sudo-password", help="Mot de passe sudo."),
+    ask_sudo_pass: bool = typer.Option(False, "--ask-sudo-pass", help="Demander le mot de passe sudo de façon masquée."),
+) -> None:
+    """Analyse dédiée du trafic réseau entrant/sortant, ports en écoute, DNS et fuites en clair."""
+    target = _build_target(
+        ssh,
+        ssh_port,
+        ssh_key,
+        ssh_password,
+        use_sudo,
+        sudo_password=sudo_password,
+        ask_ssh_pass=ask_ssh_pass,
+        ask_sudo_pass=ask_sudo_pass,
+    )
+    with console.status(f"[bold blue]Analyse réseau ({duration}s) sur {target.label}...[/bold blue]"):
+        with create_executor(target) as executor:
+            net_res, findings = collect_network_audit(executor, capture_seconds=duration)
+
+    _render_network_details(net_res, target.label)
+    _ = findings
+
+
+@app.command()
+def script(
+    report_ref: str = typer.Argument("latest", help="ID du rapport, chemin audit-*.json ou 'latest'."),
+    finding: Optional[list[str]] = typer.Option(None, "--finding", "-f", help="ID de problème à inclure (répétable)."),
+    all_active: bool = typer.Option(False, "--all", help="Inclure tous les problèmes actifs (hors CONNU)."),
+    output: Optional[Path] = typer.Option(None, "--output", "-o", help="Chemin du fichier .sh à créer."),
+    ai_provider: AIProviderType = typer.Option(AIProviderType.NONE, "--ai-provider"),
+    ai_model: Optional[str] = typer.Option(None, "--ai-model"),
+    ai_url: Optional[str] = typer.Option(None, "--ai-url"),
+    ai_key: Optional[str] = typer.Option(None, "--ai-key"),
+    ai_auth_header: Optional[str] = typer.Option(None, "--ai-auth-header"),
+    ai_auth_scheme: Optional[str] = typer.Option(None, "--ai-auth-scheme"),
+    no_ai: bool = typer.Option(False, "--no-ai", help="Utiliser uniquement les modèles intégrés sans appeler l'IA."),
+    no_scrub: bool = typer.Option(False, "--no-scrub", help="Désactive l'anonymisation pour une IA locale."),
+    strict_cloud: bool = typer.Option(True, "--strict-cloud/--no-strict-cloud"),
+    lang_code: Optional[str] = typer.Option(None, "--lang", help="Langue (en, fr, es, de)."),
+    print_stdout: bool = typer.Option(False, "--stdout", help="Afficher le script généré sur la sortie standard."),
+) -> None:
+    """Génère un script Bash (.sh) commenté pour corriger des problèmes détectés (Sentinux ne modifie rien)."""
+    try:
+        report = load_report(report_ref)
+    except FileNotFoundError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=1) from exc
+
+    active_lang = set_active_language(lang_code, persist=False) if lang_code else get_active_language()
+    ai_config = load_default_ai_config(
+        provider=ai_provider,
+        model=ai_model,
+        base_url=ai_url,
+        api_key=ai_key,
+        privacy_scrub=not no_scrub,
+        language=active_lang,
+        auth_header_name=ai_auth_header,
+        auth_scheme=ai_auth_scheme,
+        strict_cloud_mode=strict_cloud,
+    )
+    use_ai = (not no_ai) and ai_config.provider != AIProviderType.NONE
+
+    if finding or all_active:
+        ids = list(finding or []) if finding else [f.id for f in report.findings if not f.is_known]
+        record = generate_remediation_script(
+            report,
+            ids,
+            ai_config=ai_config,
+            use_ai=use_ai,
+            output_path=output,
+        )
+        if print_stdout:
+            typer.echo(record.script_content)
+        else:
+            console.print(
+                f"[green]Script généré (lecture seule) :[/green] {record.script_path}\n"
+                f"  Simulation : [bold]sudo bash {record.script_path} --dry-run[/bold]\n"
+                f"  Application : [bold]sudo bash {record.script_path}[/bold]"
+            )
+    else:
+        _interactive_script_flow(report, ai_config, output=output, use_ai=use_ai)
+
+
+@app.command()
+def scripts() -> None:
+    """Liste les scripts Bash de correction générés précédemment."""
+    saved = list_generated_scripts()
+    if not saved:
+        console.print("[dim]Aucun script généré. Utilisez `sentinux script <REPORT_ID>`.[/dim]")
+        return
+    t_tbl = Table(title="Scripts de correction générés (lecture seule)")
+    t_tbl.add_column("ID", no_wrap=True)
+    t_tbl.add_column("Date")
+    t_tbl.add_column("Cible")
+    t_tbl.add_column("Source IA")
+    t_tbl.add_column("Fichier")
+    for s in saved[:20]:
+        t_tbl.add_row(s.script_id, s.created_at[:19], s.target_label, s.ai_provider, s.script_path)
+    console.print(t_tbl)
+
+
+@app.command("script-show")
+def script_show(
+    script_ref: str = typer.Argument("latest", help="ID du script (ex. script-...) ou 'latest'."),
+    save: Optional[Path] = typer.Option(None, "--save", "-o", help="Copier le script vers un autre chemin (.sh, chmod 700)."),
+) -> None:
+    """Affiche le contenu d'un script de correction généré (et permet de le copier ailleurs)."""
+    try:
+        record = load_generated_script(script_ref)
+    except FileNotFoundError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=1) from exc
+
+    if save:
+        save.parent.mkdir(parents=True, exist_ok=True)
+        save.write_text(record.script_content, encoding="utf-8")
+        try:
+            os.chmod(save, 0o700)
+        except OSError:
+            pass
+        console.print(f"[green]Script copié vers :[/green] {save}")
+    else:
+        typer.echo(record.script_content)
+
+
+@app.command("key-set")
+def key_set(
+    provider: AIProviderType = typer.Argument(..., help="Fournisseur IA (openai, anthropic, gemini, mistral, openrouter, custom)."),
+) -> None:
+    """Enregistre une clé API en toute sécurité (saisie masquée, chiffrée localement, jamais réaffichée)."""
+    if provider == AIProviderType.NONE:
+        console.print("[red]Fournisseur invalide.[/red]")
+        raise typer.Exit(code=1)
+    secret = Prompt.ask(f"Clé API pour {provider.value} (saisie masquée)", password=True).strip()
+    if not secret:
+        console.print("[yellow]Aucune clé saisie. Annulé.[/yellow]")
+        raise typer.Exit(code=1)
+    backend = store_api_key(provider.value, secret)
+    backend_label = "Trousseau système (libsecret)" if backend == "keyring" else "Coffre local chiffré AES-256-GCM (chmod 600)"
+    console.print(f"[green]Clé enregistrée en toute sécurité pour {provider.value}[/green] — stockage : {backend_label}.")
+
+
+@app.command("key-status")
+def key_status() -> None:
+    """Affiche quels fournisseurs ont une clé enregistrée (sans jamais afficher les clés)."""
+    items = list_stored_providers()
+    if not items:
+        console.print("[dim]Aucune clé API enregistrée dans le coffre sécurisé.[/dim]")
+        return
+    t_tbl = Table(title="Clés API sécurisées (valeurs jamais exposées)", box=box.SIMPLE_HEAD)
+    t_tbl.add_column("Fournisseur")
+    t_tbl.add_column("Stockage chiffré")
+    for prov, backend in items:
+        label = "Trousseau système (libsecret)" if backend == "keyring" else "Coffre local AES-256-GCM (0600)"
+        t_tbl.add_row(prov, f"[green]{label}[/green]")
+    console.print(t_tbl)
+
+
+@app.command("key-delete")
+def key_delete(
+    provider: AIProviderType = typer.Argument(..., help="Fournisseur IA dont la clé enregistrée doit être supprimée."),
+) -> None:
+    """Supprime la clé API enregistrée pour un fournisseur."""
+    removed = delete_api_key(provider.value)
+    if removed:
+        console.print(f"[green]Clé API supprimée pour {provider.value}.[/green]")
+    else:
+        console.print(f"[yellow]Aucune clé enregistrée pour {provider.value}.[/yellow]")
+
+
+@app.command()
+def providers(
+    ollama_url: str = typer.Option("http://127.0.0.1:11434", "--ollama-url"),
+    provider: Optional[AIProviderType] = typer.Option(None, "--provider", help="Lister les modèles disponibles pour ce fournisseur."),
+    test_provider: Optional[AIProviderType] = typer.Option(None, "--test", help="Tester la connexion vers ce fournisseur."),
+    ai_model: Optional[str] = typer.Option(None, "--ai-model"),
+    ai_url: Optional[str] = typer.Option(None, "--ai-url"),
+    ai_key: Optional[str] = typer.Option(None, "--ai-key"),
+    ai_auth_header: Optional[str] = typer.Option(None, "--ai-auth-header"),
+    ai_auth_scheme: Optional[str] = typer.Option(None, "--ai-auth-scheme"),
+) -> None:
+    """Détecte les modèles disponibles (Ollama local ou API avec clé) et teste la connexion IA."""
+    if provider:
+        cfg = load_default_ai_config(
+            provider=provider,
+            model=ai_model,
+            base_url=ai_url,
+            api_key=ai_key,
+            auth_header_name=ai_auth_header,
+            auth_scheme=ai_auth_scheme,
+        )
+        models, msg = list_available_models(cfg)
+        console.print(f"[{'green' if models else 'yellow'}]{msg}[/{'green' if models else 'yellow'}]")
+        for m in models[:40]:
+            console.print(f"  • {m}")
+        if len(models) > 40:
+            console.print(f"  [dim]... et {len(models) - 40} autre(s)[/dim]")
+    else:
+        models = list_ollama_models(ollama_url)
+        if models:
+            console.print(f"[green]Ollama détecté ({ollama_url}) — modèles locaux :[/green] {', '.join(models)}")
+        else:
+            console.print(f"[yellow]Aucun serveur Ollama joignable sur {ollama_url}.[/yellow]")
+
+    if test_provider:
+        cfg = load_default_ai_config(
+            provider=test_provider,
+            model=ai_model,
+            base_url=ai_url,
+            api_key=ai_key,
+            auth_header_name=ai_auth_header,
+            auth_scheme=ai_auth_scheme,
+        )
+        ok, msg = test_ai_connection(cfg)
+        console.print(f"[{'green' if ok else 'red'}]{msg}[/{'green' if ok else 'red'}]")
+
+
+@app.command()
+def ack(
+    report_ref: str = typer.Argument(..., help="ID du rapport, chemin audit-*.json ou 'latest'."),
+    finding_id: str = typer.Argument(..., help="Identifiant de la faille/observation à valider (ex. service-avahi-daemon-service)."),
+    reason: str = typer.Option("", "--reason", "-r", help="Justification (pourquoi cette observation est connue/acceptée)."),
+    all_targets: bool = typer.Option(False, "--all-targets", help="Appliquer le statut 'connu' à toutes les machines analysées."),
+) -> None:
+    """Valide une faille/observation comme 'connu' (non critique) pour ce rapport et les analyses futures."""
+    try:
+        report, rule = acknowledge_report_finding(
+            report_ref,
+            finding_id,
+            reason=reason,
+            scope_all_targets=all_targets,
+        )
+    except (FileNotFoundError, KeyError) as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=1) from exc
+
+    console.print(
+        f"[bold green]Validé comme CONNU :[/bold green] {rule.title} (`{rule.finding_id}`)\n"
+        f"  Cible : {rule.target_label} | Sévérité d'origine : {rule.original_severity.value.upper()}\n"
+        f"  Motif : {rule.reason or '(aucun)'}\n"
+        f"  Nouveau score du rapport {report.report_id} : [bold]{report.security_score}/100 ({report.risk_grade})[/bold]"
+    )
+
+
+@app.command("reset-known")
+def reset_known_cmd(
+    finding_id: str = typer.Argument(..., help="Identifiant de la faille connue à réinitialiser."),
+    target: str = typer.Option("local", "--target", "-t", help="Cible associée (ex. local, ssh://user@host:22 ou *)."),
+    report_ref: Optional[str] = typer.Option(None, "--report", help="Optionnel : ID d'un rapport (ou 'latest') à mettre à jour immédiatement."),
+    reason: str = typer.Option("", "--reason", "-r", help="Motif de la réinitialisation pour l'historique."),
+) -> None:
+    """Réinitialise une faille connue afin qu'elle soit retraitée normalement dès la prochaine analyse."""
+    try:
+        removed, updated = reset_report_finding(
+            finding_id,
+            target_label=target,
+            report_id_or_path=report_ref,
+            reason=reason,
+        )
+    except FileNotFoundError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=1) from exc
+
+    if not removed:
+        console.print(f"[yellow]Aucune règle active 'connu' trouvée pour {finding_id} (cible={target}).[/yellow]")
+        raise typer.Exit(code=1)
+
+    console.print(
+        f"[bold cyan]Faille réinitialisée :[/bold cyan] `{finding_id}` (cible={target}) sera retraitée normalement."
+    )
+    if updated:
+        console.print(
+            f"  Rapport {updated.report_id} mis à jour : score [bold]{updated.security_score}/100 ({updated.risk_grade})[/bold]"
+        )
+
+
+@app.command()
+def known(
+    history: bool = typer.Option(False, "--history", "-H", help="Afficher aussi l'historique complet des validations/réinitialisations."),
+) -> None:
+    """Liste les failles validées comme 'connues' et leur historique."""
+    store = load_known_store()
+    if store.active:
+        tbl = Table(title=f"Failles actuellement marquées CONNU ({len(store.active)})", box=box.ROUNDED)
+        tbl.add_column("Cible")
+        tbl.add_column("ID", no_wrap=True)
+        tbl.add_column("Origine")
+        tbl.add_column("Titre")
+        tbl.add_column("Motif")
+        tbl.add_column("Date")
+        for r in store.active:
+            tbl.add_row(
+                r.target_label,
+                r.finding_id,
+                r.original_severity.value.upper(),
+                r.title,
+                r.reason or "-",
+                r.acknowledged_at[:19],
+            )
+        console.print(tbl)
+    else:
+        console.print("[dim]Aucune faille actuellement marquée comme connue.[/dim]")
+
+    if history or not store.active:
+        if store.history:
+            ht = Table(title=f"Historique des failles traitées ({len(store.history)})", box=box.SIMPLE_HEAD)
+            ht.add_column("Date")
+            ht.add_column("Action")
+            ht.add_column("Cible")
+            ht.add_column("ID", no_wrap=True)
+            ht.add_column("Origine")
+            ht.add_column("Motif")
+            for ev in store.history[:40]:
+                act = "[green]VALIDÉ[/green]" if ev.action == "acknowledged" else "[yellow]RÉINITIALISÉ[/yellow]"
+                ht.add_row(
+                    ev.timestamp[:19],
+                    act,
+                    ev.target_label,
+                    ev.finding_id,
+                    ev.original_severity.value.upper(),
+                    ev.reason or "-",
+                )
+            console.print(ht)
+        elif history:
+            console.print("[dim]Historique vide.[/dim]")
+
+
+@app.command()
+def reports() -> None:
+    """Liste les rapports d'audit sauvegardés localement."""
+    saved = list_saved_reports()
+    if not saved:
+        console.print("[dim]Aucun rapport sauvegardé. Lancez `sentinux audit`.[/dim]")
+        return
+    tbl = Table(title="Rapports sauvegardés")
+    tbl.add_column("ID", no_wrap=True)
+    tbl.add_column("Date")
+    tbl.add_column("Cible")
+    tbl.add_column("OS")
+    tbl.add_column("Score")
+    tbl.add_column("Problèmes")
+    for r in saved[:20]:
+        tbl.add_row(
+            r.report_id,
+            r.created_at[:19],
+            r.target_label,
+            r.os_info.distro_name,
+            f"{r.security_score}/100 ({r.risk_grade})",
+            str(len(r.findings)),
+        )
+    console.print(tbl)
+
+
+@app.command("privacy-check")
+def privacy_check(
+    report_ref: str = typer.Argument("latest", help="ID du rapport, chemin audit-*.json ou 'latest'."),
+    ai_provider: AIProviderType = typer.Option(
+        AIProviderType.OPENAI, "--ai-provider", help="Simule l'envoi vers ce fournisseur (ex. openai, gemini, ollama)."
+    ),
+    strict_cloud: bool = typer.Option(True, "--strict-cloud/--no-strict-cloud"),
+    no_scrub: bool = typer.Option(False, "--no-scrub", help="Simule sans anonymisation préalable (la vérification fail-closed reste active)."),
+) -> None:
+    """Affiche exactement ce qui serait envoyé à l'IA (et les secrets masqués) avant tout envoi."""
+    try:
+        report = load_report(report_ref)
+    except FileNotFoundError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=1) from exc
+
+    cfg = load_default_ai_config(
+        provider=ai_provider,
+        privacy_scrub=not no_scrub,
+        strict_cloud_mode=strict_cloud,
+    )
+    scrub_rep = preview_ai_payload(report, cfg)
+
+    cats = ", ".join(f"{k}={v}" for k, v in scrub_rep.redactions_by_category.items()) or "aucun"
+    status = f"[bold red]BLOQUÉ ({scrub_rep.block_reason})[/bold red]" if scrub_rep.blocked else "[bold green]SÛR (aucun secret résiduel)[/bold green]"
+    console.print(
+        Panel(
+            f"Fournisseur simulé : [bold]{ai_provider.value}[/bold] (scrub={not no_scrub}, strict_cloud={strict_cloud})\n"
+            f"Éléments masqués : [bold]{scrub_rep.total_redactions}[/bold] ({cats})\n"
+            f"Vérification fail-closed : {status}",
+            title="Inspecteur de Confidentialité IA",
+            border_style="green" if not scrub_rep.blocked else "red",
+        )
+    )
+    console.print(scrub_rep.scrubbed_text)
+
+
+@app.command()
+def sysinfo(
+    ssh: Optional[str] = typer.Option(None, "--ssh", help="Serveur distant user@host."),
+    ssh_port: int = typer.Option(22, "--ssh-port"),
+    ssh_key: Optional[str] = typer.Option(None, "--ssh-key"),
+    ssh_password: Optional[str] = typer.Option(None, "--ssh-password", help="Mot de passe SSH."),
+    ask_ssh_pass: bool = typer.Option(False, "--ask-ssh-pass", help="Demander le mot de passe SSH de façon masquée."),
+    use_sudo: bool = typer.Option(False, "--sudo", help="Utiliser sudo pour les caractéristiques RAM détaillées (dmidecode)."),
+    sudo_password: Optional[str] = typer.Option(None, "--sudo-password", help="Mot de passe sudo."),
+    ask_sudo_pass: bool = typer.Option(False, "--ask-sudo-pass", help="Demander le mot de passe sudo de façon masquée."),
+    as_json: bool = typer.Option(False, "--json", help="Sortir les caractéristiques matérielles au format JSON."),
+) -> None:
+    """Affiche toutes les caractéristiques matérielles du PC local ou d'un serveur distant (BIOS, CPU, RAM, disques, montages, GPU, réseau, batterie)."""
+    target = _build_target(
+        ssh,
+        ssh_port,
+        ssh_key,
+        ssh_password,
+        use_sudo,
+        sudo_password=sudo_password,
+        ask_ssh_pass=ask_ssh_pass,
+        ask_sudo_pass=ask_sudo_pass,
+    )
+    if as_json:
+        with create_executor(target) as executor:
+            hw = collect_hardware_info(executor)
+        typer.echo(hw.model_dump_json(indent=2))
+        return
+
+    with console.status(f"[bold cyan]Collecte matériel sur {target.label}...[/bold cyan]"):
+        with create_executor(target) as executor:
+            hw = collect_hardware_info(executor)
+
+    _render_hardware_details(hw, target.label)
+
+
+@app.command()
+def gui() -> None:
+    """Lance l'application bureau native Linux (GTK 4 — Ubuntu, Debian, Fedora)."""
+    from sentinux.gui import launch_gui
+
+    code = launch_gui()
+    if code != 0:
+        raise typer.Exit(code=code)
+
+
+if __name__ == "__main__":
+    app()

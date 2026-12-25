@@ -1,0 +1,98 @@
+Name:           sentinux
+Version:        1.0.0
+Release:        1%{?dist}
+Summary:        AI-assisted Linux security auditor & network leak analyzer (CLI + GTK4)
+
+License:        MIT
+URL:            https://github.com/airoine/sentinux
+Source0:        %{name}-%{version}.tar.gz
+BuildArch:      noarch
+
+BuildRequires:  python3-devel
+BuildRequires:  desktop-file-utils
+
+Requires:       python3 >= 3.11
+Requires:       python3-typer
+Requires:       python3-rich
+Requires:       python3-httpx
+Requires:       python3-paramiko
+Requires:       python3-cryptography
+Requires:       python3-dotenv
+Recommends:     python3-gobject
+Recommends:     gtk4
+Recommends:     libsecret
+Recommends:     tcpdump
+
+%description
+Sentinux audits local Linux workstations and remote SSH servers (Ubuntu,
+Debian, Fedora) for software vulnerabilities (CVE), hardening weaknesses,
+and inbound/outbound network leaks. Provides a server-friendly CLI and a
+native GTK 4 desktop application with a strict fail-closed AI privacy guard.
+
+%prep
+%autosetup -n %{name}-%{version}
+
+%install
+mkdir -p %{buildroot}%{python3_sitelib}
+cp -r src/sentinux %{buildroot}%{python3_sitelib}/sentinux
+find %{buildroot}%{python3_sitelib}/sentinux -name "__pycache__" -exec rm -rf {} +
+
+mkdir -p %{buildroot}%{_bindir}
+cat > %{buildroot}%{_bindir}/sentinux <<'EOF'
+#!/usr/bin/python3
+import sys
+from sentinux.cli import app
+
+if __name__ == "__main__":
+    sys.exit(app())
+EOF
+chmod 0755 %{buildroot}%{_bindir}/sentinux
+
+cat > %{buildroot}%{_bindir}/sentinux-gui <<'EOF'
+#!/usr/bin/python3
+import sys
+from sentinux.gui import launch_gui
+
+if __name__ == "__main__":
+    sys.exit(launch_gui())
+EOF
+chmod 0755 %{buildroot}%{_bindir}/sentinux-gui
+
+install -Dm0644 packaging/assets/sentinux.desktop %{buildroot}%{_datadir}/applications/sentinux.desktop
+install -Dm0644 packaging/assets/sentinux.svg %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/sentinux.svg
+
+%check
+desktop-file-validate %{buildroot}%{_datadir}/applications/sentinux.desktop
+
+%files
+%license LICENSE
+%doc README.md SECURITY.md
+%{python3_sitelib}/sentinux
+%{_bindir}/sentinux
+%{_bindir}/sentinux-gui
+%{_datadir}/applications/sentinux.desktop
+%{_datadir}/icons/hicolor/scalable/apps/sentinux.svg
+
+%changelog
+* Fri Dec 25 2026 Sentinux Contributors - 1.0.0-1
+- First stable public release (v1.0.0): native Ubuntu/Debian (.deb) and Fedora (.rpm) packages, full CLI & GTK 4 desktop parity, strictly read-only AI-generated Bash scripts, encrypted local API key vault, fail-closed AI privacy guard, hardware inventory, network leak detection, known-findings triage, and EN/FR/ES/DE localization
+
+* Fri Dec 25 2026 Sentinux Contributors - 0.4.2-1
+- Full 100% CLI parity with the GTK 4 desktop UI: added `show`, `script-show`, `lang`, audit scope flags (--no-hardening/--no-packages/--no-network), custom AI auth headers, sudo/SSH password options, full sysinfo (caches/mounts/interfaces/--json), and listening ports/DNS in network
+
+* Fri Dec 25 2026 Sentinux Contributors - 0.4.1-1
+- Fix GTK 4 window minimum width (2068px -> compact responsive) so resize and maximize/fullscreen work smoothly on all laptop displays
+
+* Fri Dec 25 2026 Sentinux Contributors - 0.4.0-1
+- Strictly read-only architecture: Sentinux never alters the OS; AI generates reviewable Bash fix scripts (.sh) with built-in backups and --dry-run
+
+* Fri Dec 25 2026 Sentinux Contributors - 0.3.1-1
+- Encrypted local API key vault (libsecret OS keyring + AES-256-GCM 0600 fallback) with anti-disclosure guards
+
+* Fri Dec 25 2026 Sentinux Contributors - 0.3.0-1
+- Multilingual support (EN, FR, ES, DE) with auto system-locale detection and live GUI switcher
+- Complete hardware/BIOS/CPU/RAM/Disks/GPU/Battery collector and desktop view
+- Neutral GNOME/Adwaita Dark & Light theme with dynamic AI model discovery
+
+* Fri Dec 25 2026 Sentinux Contributors - 0.2.0-1
+- Native GTK 4 desktop app, server CLI, known-findings triage, strict fail-closed AI privacy scrubber

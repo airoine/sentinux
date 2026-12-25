@@ -1,0 +1,14 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Sentinux
+GenericName=Linux Security Auditor
+GenericName[fr]=Auditeur de Sécurité Linux
+Comment=AI-assisted Linux security auditor and network leak analyzer
+Comment[fr]=Auditeur de sécurité Linux (Ubuntu, Debian, Fedora) avec IA locale ou API et analyse réseau
+Exec=sentinux-gui
+Icon=sentinux
+Terminal=false
+Categories=System;Security;Monitor;
+Keywords=security;audit;linux;firewall;ssh;network;ai;privacy;
+StartupWMClass=io.github.sentinux.Desktop
