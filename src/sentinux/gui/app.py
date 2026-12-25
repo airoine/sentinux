@@ -381,9 +381,11 @@ class SentinuxWindow(Gtk.ApplicationWindow):
         rail_scroll = Gtk.ScrolledWindow()
         rail_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         rail_scroll.set_propagate_natural_height(False)
-        rail_scroll.set_size_request(234, -1)
+        rail_scroll.set_hexpand(False)
+        rail_scroll.set_size_request(246, -1)
 
         rail = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        rail.set_hexpand(False)
         rail.add_css_class("nav-rail")
 
         brand_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
@@ -687,7 +689,7 @@ class SentinuxWindow(Gtk.ApplicationWindow):
         bios_card.append(self._make_spec_row(t("hw_bios_version"), hw.bios_version or t("hw_unknown")))
         bios_card.append(self._make_spec_row(t("hw_bios_date"), hw.bios_date or t("hw_unknown")))
         bios_card.append(self._make_spec_row(t("hw_boot_mode"), hw.boot_mode, pill_variant="info"))
-        sb_var = "known" if hw.secure_boot == "Activé" else ("medium" if hw.secure_boot == "Désactivé" else "info")
+        sb_var = "known" if hw.secure_boot in ("Activé", "Enabled") else ("medium" if hw.secure_boot in ("Désactivé", "Disabled") else "info")
         bios_card.append(self._make_spec_row(t("hw_secure_boot"), hw.secure_boot, pill_variant=sb_var))
         tpm_var = "known" if "2.0" in hw.tpm_version else "info"
         bios_card.append(self._make_spec_row(t("hw_tpm"), hw.tpm_version, pill_variant=tpm_var))

@@ -1,149 +1,192 @@
-# 🛡️ Sentinux
+# Sentinux
 
 [![Release](https://img.shields.io/github/v/release/airoine/sentinux?style=flat-square&color=3584e4)](https://github.com/airoine/sentinux/releases)
 [![CI & Packaging](https://img.shields.io/github/actions/workflow/status/airoine/sentinux/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/airoine/sentinux/actions/workflows/ci.yml)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3776ab?style=flat-square)](https://www.python.org/)
-[![Distributions](https://img.shields.io/badge/Linux-Ubuntu%20%7C%20Debian%20%7C%20Fedora-26a269?style=flat-square)](https://github.com/airoine/sentinux)
+[![Linux](https://img.shields.io/badge/Linux-Ubuntu%20%7C%20Debian%20%7C%20Fedora-26a269?style=flat-square)](https://github.com/airoine/sentinux)
 [![License: MIT](https://img.shields.io/badge/license-MIT-informational?style=flat-square)](LICENSE)
 
-**Auditeur et assistant de sécurité Linux natif (Ubuntu · Debian · Fedora) — Paquet local `.deb` / `.rpm`, CLI complète serveur + application bureau GTK 4, analyse réseau entrant/sortant, inventaire matériel et bouclier anti-fuite IA.**
+**Native AI-assisted Linux security auditor, hardware inventory & network leak analyzer for Ubuntu, Debian, and Fedora — shipped as local `.deb` and `.rpm` packages with a full-featured server CLI and a native GTK 4 desktop application.**
 
-Sentinux s'installe **directement sur votre machine** (aucun serveur web local, zéro port HTTP ouvert) :
-- **Sur un serveur** : lancez `sentinux` en ligne de commande (aucune dépendance graphique requise, parité fonctionnelle 100 % avec l'interface bureau).
-- **Sur votre PC local** : ouvrez **Sentinux** directement depuis le menu Applications de votre bureau GNOME / KDE / XFCE (`sentinux-gui` ou `sentinux gui`), pour auditer votre PC local ou piloter vos serveurs distants en SSH sans agent.
+Sentinux runs **locally on your machine with zero web server and zero open HTTP ports**:
+- **On headless servers**: run the full-featured `sentinux` CLI (100% feature parity with the GUI, no graphical libraries required).
+- **On Linux desktops**: open **Sentinux** directly from your GNOME / KDE / XFCE application menu (`sentinux-gui` or `sentinux gui`) to audit your workstation or remote Linux servers agentlessly over SSH.
 
----
+<p align="center">
+  <img src="docs/screenshots/01-dashboard-dark.png" alt="Sentinux GTK 4 Dashboard (Dark Mode)" width="100%" />
+</p>
 
 > [!CAUTION]
-> **Avertissement risques système :** Sentinux fonctionne **strictement en lecture seule** et ne modifie jamais votre système automatiquement. Cependant, certaines sondes d'analyse approfondie (capture réseau, lecture privilégiée) sollicitent le système, et l'exécution manuelle des scripts de correction `.sh` générés (SSH, pare-feu, noyau `sysctl`, paquets) **peut perturber des services, couper l'accès SSH distant ou déstabiliser la machine**. Effectuez toujours une sauvegarde préalable (Timeshift, snapshot VM/VPS), relisez le script généré et lancez d'abord `sudo bash <script>.sh --dry-run`.
+> **System safety notice:** Sentinux is **strictly read-only** — it never alters files, services, or packages on your machine. However, deep inspection probes (network capture, privileged reads) interact with the system, and **manually executing generated Bash remediation scripts** (SSH, firewall, `sysctl`, package upgrades) can disrupt services, lock out remote SSH access, or destabilize a host. Always create a backup/snapshot first (e.g., Timeshift or VM snapshot), review every line of a generated script, and run `sudo bash <script>.sh --dry-run` before applying changes.
 
 ---
 
-## ✨ Fonctionnalités principales
+## Documentation & Wiki
 
-- **Strictement lecture seule & scripts Bash auditables** : Sentinux ne modifie **jamais** votre PC ni vos serveurs. Cochez les problèmes détectés pour que l'IA (ou les modèles intégrés hors-ligne) génère un **script `.sh` lisible, commenté et vérifié contre les commandes destructrices**, avec sauvegardes automatiques (`/var/backups/sentinux-*`) et mode `--dry-run` intégrés : c'est l'administrateur qui le relit et l'exécute en sachant exactement ce qu'il fait.
-- **Multilingue natif (EN / FR / ES / DE)** : langue du système détectée automatiquement par défaut, commutable à chaud dans l'interface GTK 4, persistante en CLI (`sentinux lang`) et transmise à l'IA.
-- **Inventaire matériel & PC complet** : BIOS/UEFI (version & date), Secure Boot, TPM, CPU (fréquences, caches L1/L2/L3, virtualisation, température), RAM & barrettes (`dmidecode`), disques (NVMe/SSD/HDD, chiffrement LUKS), partitions montées, GPU, interfaces réseau matérielles et batterie (`sentinux sysinfo` + écran dédié).
-- **Paquet local natif Debian/Ubuntu (`.deb`) et Fedora (`.rpm`)** : CLI légère sur serveur (`--no-install-recommends`), application bureau native **GTK 4** (thème neutre GNOME Clair/Sombre, raccourci plein écran `F11`) + lanceur `.desktop` + icône sur poste de travail.
-- **Audit multi-distributions (Local & SSH sans agent)** :
-  - **Ubuntu / Debian** : `apt`, `dpkg`, `ufw`, `AppArmor`, `unattended-upgrades`.
-  - **Fedora** : `dnf`, `rpm`, `firewalld`, `SELinux`, `dnf-automatic`.
-  - **Durcissement complet** : SSH, pare-feu, MAC, noyau (`sysctl`), permissions critiques (`/etc/shadow`, `~/.ssh`), comptes UID 0, `sudoers`, services `systemd` risqués et vulnérabilités CVE via **OSV.dev**.
-- **Analyse réseau entrant & sortant + détection de fuites** :
-  - Ports exposés (`0.0.0.0` vs `localhost`), connexions actives par processus/PID + chemin d'exécutable (`/proc/<pid>/exe`), capture `tcpdump` (avec bascule automatique sur échantillonnage de sockets), requêtes DNS et détection de **données sensibles en clair** (clés API, jetons `Authorization`, mots de passe, clés privées, cartes bancaires Luhn) avec masquage systématique.
-- **Moteur IA interchangeable + découverte dynamique des modèles** :
-  - **IA 100 % locale** : Ollama (détection auto des modèles), `llama.cpp`, LM Studio, vLLM.
-  - **Opérateurs Cloud** : OpenAI, Anthropic (Claude), Google Gemini, Mistral AI, OpenRouter, ou endpoint personnalisé avec clé API et en-tête d'auth custom.
-  - Liste automatiquement les modèles disponibles auprès du fournisseur sélectionné selon la clé saisie.
-- **Coffre chiffré pour clés API + Bouclier Anti-Fuite IA *Fail-Closed*** :
-  - Clés API stockées localement dans le trousseau système (`libsecret` : GNOME Keyring / KWallet) ou un coffre local **AES-256-GCM** (`~/.sentinux/vault.enc`, `chmod 600`), **jamais réaffichées ni exportées**.
-  - Avant tout envoi vers une IA, Sentinux masque clés privées PEM, hachages `/etc/shadow`, clés SSH, URLs/mots de passe, clés API (y compris vos propres clés enregistrées), JWT, cookies, e-mails, `/home/<user>`, IP/MAC, IBAN, cartes bancaires et chaînes à haute entropie, puis applique une **vérification indépendante *fail-closed*** qui bloque l'envoi si un secret subsiste.
-  - **Mode Cloud Strict** (activé par défaut) : n'envoie ni preuves brutes ni domaines DNS locaux aux IA en ligne, avec aperçu transparent (`sentinux privacy-check` et onglet *Confidentialité IA*).
-- **Triage des failles connues (`CONNU`) & Historique persistant** :
-  - Validez une faille/observation connue comme non critique avec un motif (par machine ou global `*`) : elle reste visible lors des prochains audits avec le flag **`CONNU`** (pénalité 0).
-  - Réinitialisez-la à tout moment pour qu'elle soit retraitée normalement, tout en conservant un **historique complet** des validations et réinitialisations.
+Full guides and visual walkthroughs are available in the **[Sentinux GitHub Wiki](https://github.com/airoine/sentinux/wiki)**:
+- [Home & Architecture Overview](https://github.com/airoine/sentinux/wiki)
+- [Installation Guide (Ubuntu, Debian, Fedora)](https://github.com/airoine/sentinux/wiki/Installation)
+- [Desktop GUI Walkthrough (GTK 4)](https://github.com/airoine/sentinux/wiki/Desktop-GUI-Guide)
+- [Complete CLI Reference](https://github.com/airoine/sentinux/wiki/CLI-Reference)
+- [AI Providers, Encrypted Vault & Fail-Closed Privacy Shield](https://github.com/airoine/sentinux/wiki/AI-Providers-and-Privacy-Shield)
+- [Read-Only Bash Remediation Scripts](https://github.com/airoine/sentinux/wiki/Read-Only-Remediation-Scripts)
+- [Network Leak & Hardware Audits](https://github.com/airoine/sentinux/wiki/Network-and-Hardware-Audit)
+- [Known Findings Triage & History](https://github.com/airoine/sentinux/wiki/Known-Findings-Triage)
 
 ---
 
-## 📦 Installation locale (Ubuntu · Debian · Fedora)
+## Key Features
 
-### Option 1 — Télécharger le paquet depuis GitHub Releases (recommandé)
-Téléchargez le paquet `.deb` ou `.rpm` depuis la page [GitHub Releases](https://github.com/airoine/sentinux/releases) :
+- **Strictly Read-Only — Auditable Bash Fix Scripts**: Sentinux never modifies your OS. Select one or multiple findings and let the configured AI (or built-in offline templates) generate a commented, safety-checked `.sh` script with built-in config backups (`/var/backups/sentinux-*`) and `--dry-run` simulation so the administrator stays in full control.
+- **Multi-Distro Hardening & CVE Auditing (Local & Agentless SSH)**:
+  - **Ubuntu / Debian**: `apt`, `dpkg`, `ufw`, `AppArmor`, `unattended-upgrades`.
+  - **Fedora**: `dnf`, `rpm`, `firewalld`, `SELinux`, `dnf-automatic`.
+  - Checks SSH configuration, host firewall, MAC status, kernel `sysctl`, sensitive file permissions (`/etc/shadow`, `~/.ssh`), UID 0 accounts, `sudoers`, risky `systemd` services, and known package CVEs via **OSV.dev**.
+- **Inbound & Outbound Network Analysis + Cleartext Leak Detection**:
+  - Lists exposed vs. localhost-only listening ports, active connections mapped to process/PID and `/proc/<pid>/exe`, active DNS servers and observed DNS queries, and timed `tcpdump` capture (with automatic socket-polling fallback) scanning unencrypted traffic for leaked credentials, API keys, private keys, and Luhn credit card numbers (samples automatically redacted).
+- **Complete PC & Server Hardware Inventory**:
+  - BIOS/UEFI vendor, version & release date, Secure Boot, TPM, CPU model/cores/threads/frequencies/caches/virtualization/temperature, RAM + `dmidecode` DIMM modules, storage drives (NVMe SSD / SATA SSD / HDD / LUKS encryption), mounted partitions, GPUs, network interfaces, and battery health (`sentinux sysinfo` + dedicated desktop screen).
+- **Pluggable Local or Cloud AI + Dynamic Model Discovery**:
+  - **100% Local AI**: Ollama, `llama.cpp`, LM Studio, vLLM (OpenAI-compatible endpoints).
+  - **Cloud APIs**: OpenAI, Anthropic (Claude), Google Gemini, Mistral AI, OpenRouter, or custom HTTP auth headers/schemes.
+  - Dynamically queries available models for the selected provider and entered API key.
+- **Encrypted API Key Storage & Fail-Closed AI Privacy Shield**:
+  - API keys are stored encrypted in your OS keyring (`libsecret`: GNOME Keyring / KWallet) with an automatic **AES-256-GCM** local vault fallback (`~/.sentinux/vault.enc`, `chmod 600`), never displayed back or exportable.
+  - Multi-layer scrubber automatically redacts private keys, `/etc/shadow` hashes, SSH keys, passwords, DB URLs, API keys (including your own vaulted keys), JWTs, HTTP auth headers/cookies, emails, `/home/<user>` paths, IPv4/IPv6, MAC, IBAN, credit cards, and high-entropy secrets before anything leaves your host.
+  - **Strict Cloud Mode** (enabled by default) omits raw evidence excerpts and local DNS domains, and an independent **fail-closed check** blocks the request if any residual secret pattern remains.
+- **Known Findings Triage (`KNOWN`) & Permanent Audit Trail**:
+  - Acknowledge accepted observations with a justification (per-machine or global `*`): they remain visible on future audits with a `KNOWN` badge (zero score penalty), can be reset anytime, and maintain a full chronological history.
+- **Multilingual & Native GNOME Aesthetics**:
+  - Built-in **English, French, Spanish, and German** (auto-detected from system locale, live-switchable in the desktop header bar, configurable via `sentinux lang`), plus 1-click **Dark / Light** GNOME Adwaita theme and `F11` fullscreen support.
+
+---
+
+## Screenshots
+
+| Configure Audit & AI Engine | Findings & Read-Only Fix Scripts |
+| :---: | :---: |
+| ![Configure & Scan](docs/screenshots/03-scan-config.png) | ![Findings & Fix Scripts](docs/screenshots/04-findings-script.png) |
+
+| Hardware & BIOS Specifications | Inbound / Outbound Network & Leaks |
+| :---: | :---: |
+| ![Hardware Specs](docs/screenshots/05-hardware-specs.png) | ![Network & Leaks](docs/screenshots/06-network-leaks.png) |
+
+| AI Privacy Inspector & History | Light Theme (GNOME Adwaita Light) |
+| :---: | :---: |
+| ![AI Privacy Inspector](docs/screenshots/08-privacy-inspector.png) | ![Dashboard Light Mode](docs/screenshots/02-dashboard-light.png) |
+
+### Server CLI Output
+
+<p align="center">
+  <img src="docs/screenshots/09-cli-terminal.png" alt="Sentinux Server CLI Output" width="92%" />
+</p>
+
+---
+
+## Installation
+
+### Option 1 — Download Native Packages from GitHub Releases (Recommended)
+
+Grab the latest `.deb` or `.rpm` from **[GitHub Releases](https://github.com/airoine/sentinux/releases)** (both packages and `SHA256SUMS.txt` are built automatically by GitHub Actions):
 
 ```bash
-# Ubuntu / Debian (poste bureau : CLI + application GTK 4 + icône menu) :
+# Ubuntu / Debian Desktop (CLI + GTK 4 desktop app + menu icon)
 sudo apt install ./sentinux_1.0.0_all.deb
 
-# Ubuntu / Debian (serveur headless : CLI uniquement) :
+# Ubuntu / Debian Headless Server (CLI only, no GTK dependencies)
 sudo apt install --no-install-recommends ./sentinux_1.0.0_all.deb
 
-# Fedora Workstation (CLI + GTK 4 + icône menu) :
+# Fedora Workstation (CLI + GTK 4 desktop app + menu icon)
 sudo dnf install ./sentinux-1.0.0-1.*.noarch.rpm
 
-# Fedora Server (CLI uniquement) :
+# Fedora Server (CLI only)
 sudo dnf install --setopt=install_weak_deps=False ./sentinux-1.0.0-1.*.noarch.rpm
 ```
 
-### Option 2 — Construire le paquet localement depuis les sources
+### Option 2 — Build Locally from Source
+
 ```bash
 git clone https://github.com/airoine/sentinux.git
 cd sentinux
 
-# Paquet .deb (Ubuntu / Debian)
+# Debian / Ubuntu .deb
 ./packaging/build-deb.sh
 sudo apt install ./dist/sentinux_1.0.0_all.deb
 
-# Paquet .rpm (Fedora)
+# Fedora .rpm
 sudo dnf install rpm-build desktop-file-utils python3-devel
 ./packaging/build-rpm.sh
 sudo dnf install ./dist/sentinux-1.0.0-1.*.noarch.rpm
 ```
 
-### Option 3 — Script d'installation universel
+### Option 3 — Universal Installer Script
+
 ```bash
-sudo ./packaging/install.sh              # Poste bureau (CLI + GTK 4 + lanceur)
-sudo ./packaging/install.sh --cli-only   # Serveur (CLI uniquement)
-sudo ./packaging/install.sh --uninstall  # Désinstallation propre
+sudo ./packaging/install.sh              # Desktop (CLI + GTK 4 + app launcher)
+sudo ./packaging/install.sh --cli-only   # Server (CLI only)
+sudo ./packaging/install.sh --uninstall  # Clean uninstall
 ```
 
 ---
 
-## 💻 Utilisation
+## Quick Start
 
-### Sur votre PC bureau (application native GTK 4)
-Ouvrez **Sentinux** depuis le menu **Applications → Système / Sécurité**, ou exécutez :
+### Desktop GUI (GTK 4)
+
+Launch **Sentinux** from your application menu or run:
 ```bash
 sentinux-gui
-# ou :
+# or:
 sentinux gui
 ```
 
-### Sur un serveur ou dans le terminal (CLI)
+### Server & Terminal CLI
+
 ```bash
-# Audit local avec IA Ollama locale + génération d'un script de correction (.sh) non exécuté
+# Local security audit with local Ollama AI + generate a reviewable Bash fix script
 sentinux audit --ai-provider ollama --network-capture 10 --output-script ~/sentinux-fix.sh
 
-# Audit d'un serveur distant Ubuntu/Debian/Fedora via SSH + API Cloud (Mode Cloud Strict actif)
+# Store a cloud API key securely (masked input, encrypted in OS keyring / AES-256-GCM vault)
 sentinux key-set gemini
+
+# Agentless remote SSH audit on an Ubuntu/Debian/Fedora server (Strict Cloud Mode active)
 sentinux audit --ssh ubuntu@192.168.1.50 --ssh-key ~/.ssh/id_ed25519 --sudo --ask-sudo-pass --ai-provider gemini
 
-# Consulter un rapport existant (filtrage par sévérité, recherche, CVE, réseau, matériel, export Markdown)
+# Inspect saved reports with filters, CVEs, network, hardware, and Markdown export
 sentinux reports
 sentinux show latest --severity high --search ssh --details
-sentinux show latest --all --export-md ~/rapport-securite.md
+sentinux show latest --all --export-md ~/security-report.md
 
-# Générer ou relire un script de correction commenté (strictement lecture seule)
-sentinux script latest --all --ai-provider ollama --output ~/fix-serveur.sh
-sudo bash ~/fix-serveur.sh --dry-run   # Simulation par l'admin avant exécution réelle
-sentinux scripts                       # Lister les scripts déjà générés
-sentinux script-show latest            # Relire le dernier script généré
+# Generate or review read-only Bash remediation scripts
+sentinux script latest --all --ai-provider ollama --output ~/fix-server.sh
+sudo bash ~/fix-server.sh --dry-run      # Simulate without modifying the system
+sentinux scripts                         # List previously generated scripts
+sentinux script-show latest              # Display the latest generated script
 
-# Vérifier exactement ce qui serait envoyé à une IA (et tous les secrets masqués)
+# Inspect the exact anonymized JSON payload allowed to leave for AI
 sentinux privacy-check latest --ai-provider openai
 
-# Afficher toutes les caractéristiques matérielles (BIOS, CPU, RAM, disques, montages, GPU, réseau, batterie)
+# Hardware & BIOS inventory (local or over SSH, with optional JSON output)
 sentinux sysinfo --sudo
 sentinux sysinfo --json
 
-# Analyse réseau entrant/sortant dédiée (ports ouverts, connexions, DNS, fuites en clair)
+# Dedicated inbound/outbound network & cleartext leak analysis
 sentinux network --duration 15 --sudo
 
-# Valider une faille en statut CONNU, voir l'historique ou réinitialiser
-sentinux ack latest service-avahi-daemon-service --reason "mDNS utile sur mon LAN"
+# Known findings triage & audit trail
+sentinux ack latest service-avahi-daemon-service --reason "mDNS needed on office LAN"
 sentinux known --history
 sentinux reset-known service-avahi-daemon-service --target local --report latest
 
-# Lister les modèles IA disponibles (Ollama ou API) et tester la connexion
+# Discover available AI models, test connection, configure language, and check vault status
 sentinux providers --provider gemini --test gemini
-
-# Changer ou consulter la langue par défaut (en, fr, es, de) et gérer le coffre de clés API
-sentinux lang fr
+sentinux lang en
 sentinux key-status
 ```
 
 ---
 
-## 🧪 Développement & Tests
+## Development & Tests
 
 ```bash
 uv sync --extra dev
@@ -151,8 +194,8 @@ uv run ruff check src tests
 uv run pytest -v
 ```
 
-## 📜 Sécurité, Historique & Licence
+## Security, Changelog & License
 
-- Consultez [SECURITY.md](SECURITY.md) pour les détails du bouclier anti-fuite IA, du coffre chiffré et des garde-fous système.
-- Consultez [CHANGELOG.md](CHANGELOG.md) pour les notes de version et [CONTRIBUTING.md](CONTRIBUTING.md) pour contribuer.
-- Distribué sous licence **MIT** ([LICENSE](LICENSE)).
+- See [SECURITY.md](SECURITY.md) for details on the fail-closed AI privacy scrubber, encrypted API key storage, and read-only safety architecture.
+- See [CHANGELOG.md](CHANGELOG.md) for release notes and [CONTRIBUTING.md](CONTRIBUTING.md) to contribute.
+- Licensed under the **MIT License** ([LICENSE](LICENSE)).
