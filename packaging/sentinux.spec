@@ -3,7 +3,7 @@ Version:        1.0.0
 Release:        1%{?dist}
 Summary:        AI-assisted Linux security auditor & network leak analyzer (CLI + GTK4)
 
-License:        MIT
+License:        GPL-3.0-or-later
 URL:            https://github.com/airoine/sentinux
 Source0:        %{name}-%{version}.tar.gz
 BuildArch:      noarch

@@ -4,7 +4,7 @@
 [![CI & Packaging](https://img.shields.io/github/actions/workflow/status/airoine/sentinux/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/airoine/sentinux/actions/workflows/ci.yml)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3776ab?style=flat-square)](https://www.python.org/)
 [![Linux](https://img.shields.io/badge/Linux-Ubuntu%20%7C%20Debian%20%7C%20Fedora-26a269?style=flat-square)](https://github.com/airoine/sentinux)
-[![License: MIT](https://img.shields.io/badge/license-MIT-informational?style=flat-square)](LICENSE)
+[![License: GPL v3](https://img.shields.io/badge/license-GPLv3-blue?style=flat-square)](LICENSE)
 
 **Native AI-assisted Linux security auditor, hardware inventory & network leak analyzer for Ubuntu, Debian, and Fedora — shipped as local `.deb` and `.rpm` packages with a full-featured server CLI and a native GTK 4 desktop application.**
 
@@ -198,4 +198,4 @@ uv run pytest -v
 
 - See [SECURITY.md](SECURITY.md) for details on the fail-closed AI privacy scrubber, encrypted API key storage, and read-only safety architecture.
 - See [CHANGELOG.md](CHANGELOG.md) for release notes and [CONTRIBUTING.md](CONTRIBUTING.md) to contribute.
-- Licensed under the **MIT License** ([LICENSE](LICENSE)).
+- Licensed under the **GNU General Public License v3.0 (GPLv3)** ([LICENSE](LICENSE)).
