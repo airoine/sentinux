@@ -46,6 +46,9 @@ def test_cli_version_and_help():
         "key-status",
         "key-delete",
         "model",
+        "diff",
+        "schedule",
+        "watch-run",
         "lang",
         "gui",
     ):
@@ -76,6 +79,8 @@ def test_cli_audit_and_subcommands_expose_full_gui_options():
         "--strict-cloud",
         "--no-strict-cloud",
         "--no-hardening",
+        "--no-containers",
+        "--no-hygiene",
         "--no-packages",
         "--no-cve",
         "--no-network",

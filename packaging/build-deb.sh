@@ -58,7 +58,7 @@ Architecture: all
 Maintainer: Sentinux Contributors <https://github.com/airoine/sentinux>
 Homepage: https://github.com/airoine/sentinux
 Depends: python3 (>= 3.11), python3-typer, python3-rich, python3-httpx, python3-paramiko, python3-cryptography, python3-dotenv
-Recommends: python3-gi, gir1.2-gtk-4.0, gir1.2-secret-1, tcpdump
+Recommends: python3-gi, gir1.2-gtk-4.0, gir1.2-secret-1, libnotify-bin, tcpdump
 Description: AI-assisted Linux security auditor and network leak analyzer
  Sentinux audits local Linux workstations and remote SSH servers (Ubuntu,
  Debian, Fedora) for software vulnerabilities (CVE), hardening weaknesses,

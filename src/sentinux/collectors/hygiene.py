@@ -1,0 +1,481 @@
+"""Workstation & Developer Security Hygiene + Persistence Collector (100% local, zero secret values stored).
+
+Checks:
+- SSH private keys without passphrase, bad permissions, or weak algorithms
+- Exposed developer/cloud credential files (.aws/credentials, .kube/config, .netrc, .env, .git-credentials)
+- Secrets leaked into shell history (counts & categories ONLY — never records secret text)
+- Suspicious persistence hooks (cron, systemd user units, autostart desktop files, /etc/ld.so.preload)
+- Running processes backed by deleted binaries (/proc/*/exe -> (deleted))
+- Unusual/dangerous SUID binaries (GTFOBins or non-standard paths)
+"""
+
+from __future__ import annotations
+
+import re
+import shlex
+
+from sentinux.executors.base import CommandExecutor
+from sentinux.models import Finding, OSInfo, RemediationAction, RiskLevel, Severity
+
+# Patterns used purely to COUNT leaked secret categories in shell history (never stored/displayed!)
+HISTORY_SECRET_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
+    ("api_key", re.compile(r"\b(?:sk-[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{35}|gh[pousr]_[A-Za-z0-9]{20,}|glpat-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16})\b")),
+    ("auth_header", re.compile(r"Authorization\s*:\s*(?:Bearer|Basic|Token)\s+\S{10,}", re.IGNORECASE)),
+    ("env_secret", re.compile(r"\b(?:export\s+)?[A-Z0-9_]*(?:API_KEY|SECRET_KEY|PASSWORD|ACCESS_TOKEN|PRIVATE_KEY)\s*=\s*['\"]?[^\s'\"]{8,}")),
+    ("cli_password", re.compile(r"\b(?:mysql|psql|sshpass|curl)\b[^\n]*(?:\s-p\S{4,}|\s-u\s+\S+:\S{4,}|\sPGPASSWORD=\S{4,})")),
+]
+
+PERSISTENCE_SUSPICIOUS_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
+    ("curl_pipe_shell", re.compile(r"(?:curl|wget)[^\n|]*\|\s*(?:ba)?sh\b", re.IGNORECASE)),
+    ("tmp_execution", re.compile(r"(?:/tmp/|/dev/shm/|/var/tmp/)\S+")),
+    ("reverse_shell", re.compile(r"(?:/dev/tcp/|\bnc\s+.*-e\b|\bncat\b.*-e\b|python3?\s+-c\s+.*socket)", re.IGNORECASE)),
+    ("encoded_payload", re.compile(r"base64\s+(?:-d|--decode)\s*\|\s*(?:ba)?sh", re.IGNORECASE)),
+]
+
+DANGEROUS_GTFOBIN_SUID = {
+    "bash",
+    "sh",
+    "dash",
+    "zsh",
+    "python",
+    "python3",
+    "perl",
+    "ruby",
+    "php",
+    "node",
+    "find",
+    "vim",
+    "vi",
+    "nano",
+    "less",
+    "more",
+    "awk",
+    "gawk",
+    "tar",
+    "cp",
+    "mv",
+    "dd",
+    "curl",
+    "wget",
+    "nc",
+    "ncat",
+    "nmap",
+    "env",
+    "strace",
+    "gdb",
+    "ld.so",
+    "docker",
+}
+
+SENSITIVE_CRED_FILES = (
+    ".aws/credentials",
+    ".kube/config",
+    ".netrc",
+    ".npmrc",
+    ".pypirc",
+    ".pgpass",
+    ".docker/config.json",
+    ".git-credentials",
+    ".config/gh/hosts.yml",
+)
+
+
+def scan_shell_history_text(history_text: str) -> dict[str, int]:
+    """Count potential leaked secret categories in shell history without storing ANY secret values."""
+    counts: dict[str, int] = {}
+    for line in history_text.splitlines():
+        s = line.strip()
+        if not s or s.startswith("#"):
+            continue
+        for cat, pat in HISTORY_SECRET_PATTERNS:
+            if pat.search(s):
+                counts[cat] = counts.get(cat, 0) + 1
+                break
+    return counts
+
+
+def scan_persistence_lines(source_label: str, content: str) -> list[str]:
+    """Flag suspicious persistence lines (ignoring Sentinux's own scheduled timer)."""
+    hits: list[str] = []
+    for line in content.splitlines():
+        s = line.strip()
+        if not s or s.startswith("#"):
+            continue
+        if "sentinux" in s.lower():
+            continue
+        for label, pat in PERSISTENCE_SUSPICIOUS_PATTERNS:
+            if pat.search(s):
+                # Truncate cleanly to avoid capturing long secrets
+                hits.append(f"{source_label} [{label}]: {s[:90]}")
+                break
+    return hits
+
+
+def _check_ssh_private_keys(executor: CommandExecutor) -> list[Finding]:
+    findings: list[Finding] = []
+    res = executor.run(
+        "find \"$HOME/.ssh\" -maxdepth 1 -type f ! -name '*.pub' ! -name 'known_hosts*' "
+        "! -name 'authorized_keys*' ! -name 'config' -printf '%m %p\\n' 2>/dev/null",
+        timeout=10,
+    )
+    if not res.ok or not res.stdout.strip():
+        return findings
+
+    no_passphrase_keys: list[str] = []
+    bad_perm_keys: list[str] = []
+    weak_algo_keys: list[str] = []
+
+    for line in res.stdout.splitlines():
+        parts = line.strip().split(" ", 1)
+        if len(parts) != 2:
+            continue
+        perm, path = parts[0], parts[1].strip()
+        header_res = executor.run(f"head -n 3 {shlex.quote(path)} 2>/dev/null", timeout=5)
+        if "PRIVATE KEY" not in header_res.stdout:
+            continue
+
+        if perm not in ("600", "400"):
+            bad_perm_keys.append(f"{path} (mode {perm})")
+
+        # Test whether key has an empty passphrase safely without exposing key material
+        if executor.command_exists("ssh-keygen"):
+            chk = executor.run(
+                f"ssh-keygen -y -P '' -f {shlex.quote(path)} >/dev/null 2>&1",
+                timeout=5,
+            )
+            if chk.ok:
+                no_passphrase_keys.append(path)
+
+            fp = executor.run(f"ssh-keygen -l -f {shlex.quote(path)} 2>/dev/null", timeout=5)
+            if fp.ok and fp.stdout.strip():
+                low_fp = fp.stdout.lower()
+                bits_m = re.match(r"^(\d+)\s+", fp.stdout.strip())
+                bits = int(bits_m.group(1)) if bits_m else 4096
+                if "(dsa)" in low_fp or ("(rsa)" in low_fp and bits < 2048):
+                    weak_algo_keys.append(f"{path} ({bits} bits)")
+
+    if no_passphrase_keys:
+        findings.append(
+            Finding(
+                id="hygiene-ssh-key-no-passphrase",
+                category="hygiene",
+                severity=Severity.HIGH,
+                title=f"Clé(s) privée(s) SSH sans phrase secrète ({len(no_passphrase_keys)})",
+                summary=f"{len(no_passphrase_keys)} clé(s) privée(s) SSH non chiffrée(s) détectée(s) dans ~/.ssh.",
+                evidence="\n".join(no_passphrase_keys),
+                explanation=(
+                    "Une clé privée SSH sans passphrase peut être copiée et utilisée immédiatement par tout "
+                    "processus malveillant ou en cas de vol du disque non chiffré."
+                ),
+                recommendation=(
+                    "Protégez chaque clé avec `ssh-keygen -p -f <chemin_cle>` puis utilisez `ssh-agent` "
+                    "pour ne la saisir qu'une fois par session."
+                ),
+            )
+        )
+
+    if bad_perm_keys:
+        cmds = [f"chmod 600 {shlex.quote(p.split(' (mode ', 1)[0])}" for p in bad_perm_keys]
+        findings.append(
+            Finding(
+                id="hygiene-ssh-key-perms",
+                category="hygiene",
+                severity=Severity.HIGH,
+                title=f"Permissions trop larges sur clé(s) privée(s) SSH ({len(bad_perm_keys)})",
+                summary=", ".join(bad_perm_keys[:4]),
+                evidence="\n".join(bad_perm_keys),
+                explanation="Les clés privées SSH doivent être strictement lisibles uniquement par leur propriétaire (`chmod 600`).",
+                recommendation="Appliquez `chmod 600` sur chaque clé privée et `chmod 700 ~/.ssh`.",
+                remediation=RemediationAction(
+                    id="fix-ssh-key-perms",
+                    title="Restreindre les permissions des clés privées SSH à 600",
+                    description="Applique chmod 700 sur ~/.ssh et chmod 600 sur les clés privées.",
+                    commands=["chmod 700 \"$HOME/.ssh\"", *cmds],
+                    risk_level=RiskLevel.LOW,
+                    requires_root=False,
+                    crash_warning="Sans risque ; OpenSSH exige d'ailleurs des permissions 600.",
+                ),
+            )
+        )
+
+    if weak_algo_keys:
+        findings.append(
+            Finding(
+                id="hygiene-ssh-weak-algo",
+                category="hygiene",
+                severity=Severity.MEDIUM,
+                title=f"Clé(s) SSH à algorithme obsolète ({len(weak_algo_keys)})",
+                summary=", ".join(weak_algo_keys),
+                evidence="\n".join(weak_algo_keys),
+                explanation="Les clés DSA ou RSA < 2048 bits sont cryptographiquement obsolètes.",
+                recommendation="Générez une clé moderne avec `ssh-keygen -t ed25519` et remplacez les anciennes clés.",
+            )
+        )
+
+    return findings
+
+
+def _check_exposed_credential_files(executor: CommandExecutor) -> list[Finding]:
+    findings: list[Finding] = []
+    rel_list = " ".join(f'"$HOME/{p}"' for p in SENSITIVE_CRED_FILES)
+    res = executor.run(
+        f"for f in {rel_list}; do [ -f \"$f\" ] && stat -c '%a %n' \"$f\" 2>/dev/null; done",
+        timeout=10,
+    )
+    bad_perm_files: list[str] = []
+    plaintext_cred_files: list[str] = []
+
+    for line in res.stdout.splitlines():
+        parts = line.strip().split(" ", 1)
+        if len(parts) != 2:
+            continue
+        perm, path = parts[0], parts[1].strip()
+        if len(perm) >= 3 and (perm[-1] != "0" or perm[-2] != "0"):
+            bad_perm_files.append(f"{path} (mode {perm})")
+        if path.endswith((".git-credentials", ".netrc")):
+            plaintext_cred_files.append(path)
+
+    # Shallow check for world/group-readable .env files in $HOME (maxdepth 3, fast & safe)
+    env_res = executor.run(
+        "find \"$HOME\" -maxdepth 3 -type f -name '.env' -perm /077 -printf '%m %p\\n' 2>/dev/null | head -n 15",
+        timeout=10,
+    )
+    for line in env_res.stdout.splitlines():
+        parts = line.strip().split(" ", 1)
+        if len(parts) == 2:
+            bad_perm_files.append(f"{parts[1].strip()} (mode {parts[0]})")
+
+    if bad_perm_files:
+        cmds = [f"chmod 600 {shlex.quote(p.split(' (mode ', 1)[0])}" for p in bad_perm_files[:20]]
+        findings.append(
+            Finding(
+                id="hygiene-secret-file-perms",
+                category="hygiene",
+                severity=Severity.HIGH,
+                title=f"Fichier(s) d'identifiants ou `.env` lisibles par d'autres utilisateurs ({len(bad_perm_files)})",
+                summary=f"{len(bad_perm_files)} fichier(s) sensible(s) avec permissions trop larges.",
+                evidence="\n".join(bad_perm_files[:15]),
+                explanation=(
+                    "Des fichiers contenant des clés cloud, tokens ou mots de passe (`.aws/credentials`, `.kube/config`, "
+                    "`.env`, etc.) sont lisibles par le groupe ou tous les utilisateurs locaux."
+                ),
+                recommendation="Restreignez ces fichiers en lecture/écriture propriétaire uniquement (`chmod 600`).",
+                remediation=RemediationAction(
+                    id="fix-secret-file-perms",
+                    title="Restreindre les permissions des fichiers d'identifiants et .env à 600",
+                    description="Applique `chmod 600` sur les fichiers sensibles détectés.",
+                    commands=cmds,
+                    risk_level=RiskLevel.LOW,
+                    requires_root=False,
+                    crash_warning="Sans risque pour les fichiers personnels ; vérifiez qu'aucun autre compte de service ne doit lire un `.env`.",
+                ),
+            )
+        )
+
+    if plaintext_cred_files:
+        findings.append(
+            Finding(
+                id="hygiene-plaintext-creds",
+                category="hygiene",
+                severity=Severity.MEDIUM,
+                title=f"Identifiants en clair sur disque ({len(plaintext_cred_files)} fichier(s))",
+                summary=f"Fichier(s) détecté(s) : {', '.join(plaintext_cred_files)}.",
+                evidence="\n".join(plaintext_cred_files),
+                explanation=(
+                    "Les fichiers `.git-credentials` et `.netrc` stockent des mots de passe ou tokens en texte clair "
+                    "au lieu d'utiliser le trousseau chiffré du système (libsecret)."
+                ),
+                recommendation=(
+                    "Migrez Git vers le helper libsecret (`git config --global credential.helper libsecret`) "
+                    "ou des clés SSH, puis supprimez `~/.git-credentials`."
+                ),
+            )
+        )
+
+    return findings
+
+
+def _check_shell_history_leaks(executor: CommandExecutor) -> list[Finding]:
+    """Scan user shell history files locally — report ONLY counts and categories, NEVER secret values."""
+    total_counts: dict[str, int] = {}
+    affected_files: list[str] = []
+    for rel in (".bash_history", ".zsh_history", ".local/share/fish/fish_history"):
+        res = executor.run(f"[ -f \"$HOME/{rel}\" ] && tail -n 2000 \"$HOME/{rel}\" 2>/dev/null", timeout=8)
+        if not res.ok or not res.stdout:
+            continue
+        counts = scan_shell_history_text(res.stdout)
+        if counts:
+            affected_files.append(f"~/{rel}")
+            for k, v in counts.items():
+                total_counts[k] = total_counts.get(k, 0) + v
+
+    if not total_counts:
+        return []
+
+    total = sum(total_counts.values())
+    cats_str = ", ".join(f"{k}: {v}" for k, v in sorted(total_counts.items()))
+    return [
+        Finding(
+            id="hygiene-shell-history-secrets",
+            category="hygiene",
+            severity=Severity.HIGH,
+            title=f"Secret(s) potentiel(s) détecté(s) dans l'historique shell ({total} ligne(s))",
+            summary=f"Fichiers : {', '.join(affected_files)} — Catégories : {cats_str} (aucune valeur enregistrée).",
+            evidence=f"Fichiers: {', '.join(affected_files)} | Comptage: {cats_str}",
+            explanation=(
+                "Des clés API, en-têtes Authorization ou mots de passe ont été saisis directement en ligne "
+                "de commande et enregistrés en clair dans l'historique de votre shell."
+            ),
+            recommendation=(
+                "Nettoyez les lignes sensibles de votre historique (`history -d` / édition du fichier), "
+                "faites tourner les clés exposées et préfixez les commandes sensibles par un espace (`HISTCONTROL=ignorespace`)."
+            ),
+        )
+    ]
+
+
+def _check_persistence_and_runtime(executor: CommandExecutor) -> list[Finding]:
+    findings: list[Finding] = []
+
+    # 1. /etc/ld.so.preload hook (classic Linux rootkit/injection vector)
+    preload = (executor.read_file("/etc/ld.so.preload") or "").strip()
+    preload_lines = [ln.strip() for ln in preload.splitlines() if ln.strip() and not ln.strip().startswith("#")]
+    if preload_lines:
+        findings.append(
+            Finding(
+                id="hygiene-ld-preload",
+                category="persistence",
+                severity=Severity.CRITICAL,
+                title="Bibliothèque injectée via `/etc/ld.so.preload` détectée",
+                summary=f"Entrée(s) : {', '.join(preload_lines[:5])}.",
+                evidence="\n".join(preload_lines),
+                explanation=(
+                    "`/etc/ld.so.preload` force le chargement d'une bibliothèque partagée dans TOUS les processus "
+                    "du système. Sauf outil d'entreprise explicitement connu, c'est un vecteur classique de rootkit."
+                ),
+                recommendation="Vérifiez immédiatement l'origine et le paquet propriétaire (`dpkg -S` / `rpm -qf`) de chaque bibliothèque listée.",
+            )
+        )
+
+    # 2. Suspicious cron / autostart / user systemd persistence entries
+    suspicious_hits: list[str] = []
+    cron_res = executor.run("crontab -l 2>/dev/null || true", timeout=6)
+    if cron_res.stdout.strip():
+        suspicious_hits.extend(scan_persistence_lines("crontab", cron_res.stdout))
+
+    etc_cron = executor.run("head -n 60 /etc/cron.d/* 2>/dev/null || true", timeout=6)
+    if etc_cron.stdout.strip():
+        suspicious_hits.extend(scan_persistence_lines("/etc/cron.d", etc_cron.stdout))
+
+    autostart = executor.run(
+        "grep -H '^Exec=' \"$HOME/.config/autostart\"/*.desktop 2>/dev/null || true",
+        timeout=6,
+    )
+    if autostart.stdout.strip():
+        suspicious_hits.extend(scan_persistence_lines("autostart", autostart.stdout))
+
+    user_units = executor.run(
+        "grep -H '^ExecStart=' \"$HOME/.config/systemd/user\"/*.service 2>/dev/null || true",
+        timeout=6,
+    )
+    if user_units.stdout.strip():
+        suspicious_hits.extend(scan_persistence_lines("systemd-user", user_units.stdout))
+
+    if suspicious_hits:
+        findings.append(
+            Finding(
+                id="hygiene-persistence-suspicious",
+                category="persistence",
+                severity=Severity.HIGH,
+                title=f"Entrée(s) de persistance suspecte(s) détectée(s) ({len(suspicious_hits)})",
+                summary=suspicious_hits[0],
+                evidence="\n".join(suspicious_hits[:15]),
+                explanation=(
+                    "Des commandes exécutées automatiquement au démarrage ou par cron contiennent des motifs "
+                    "risqués (téléchargement pipé vers shell, exécution depuis /tmp ou /dev/shm, base64)."
+                ),
+                recommendation="Auditez manuellement chaque tâche listée et supprimez toute entrée inconnue.",
+            )
+        )
+
+    # 3. Processes running from deleted binaries in /tmp or /dev/shm or unexpected paths
+    del_res = executor.run(
+        "for p in /proc/[0-9]*/exe; do "
+        "t=$(readlink \"$p\" 2>/dev/null) || continue; "
+        "case \"$t\" in *'(deleted)'*) echo \"${p#/proc/} -> $t\" ;; esac; "
+        "done 2>/dev/null | head -n 20",
+        timeout=10,
+    )
+    suspicious_deleted: list[str] = []
+    for line in del_res.stdout.splitlines():
+        if any(p in line for p in ("/tmp/", "/dev/shm/", "/var/tmp/", "/home/")):
+            suspicious_deleted.append(line.strip())
+    if suspicious_deleted:
+        findings.append(
+            Finding(
+                id="hygiene-deleted-running-binary",
+                category="persistence",
+                severity=Severity.HIGH,
+                title=f"Processus en cours sur binaire supprimé en zone utilisateur/temp ({len(suspicious_deleted)})",
+                summary=suspicious_deleted[0],
+                evidence="\n".join(suspicious_deleted),
+                explanation=(
+                    "Un processus dont l'exécutable dans `/tmp`, `/dev/shm` ou `/home` a été supprimé du disque "
+                    "est un comportement fréquemment utilisé par les malwares pour dissimuler leur binaire."
+                ),
+                recommendation="Inspectez le PID (`ps -fp <PID>`, `ss -tulpn`), vérifiez sa légitimité et tuez-le si inconnu.",
+            )
+        )
+
+    # 4. Dangerous SUID binaries (GTFOBins or non-standard paths)
+    suid_res = executor.run(
+        "find /usr/bin /usr/sbin /usr/local/bin /tmp /var/tmp -maxdepth 3 -xdev -type f -perm -4000 2>/dev/null | head -n 100",
+        timeout=12,
+    )
+    risky_suid: list[str] = []
+    for path in suid_res.stdout.splitlines():
+        p = path.strip()
+        if not p:
+            continue
+        base = p.rsplit("/", 1)[-1]
+        if base in DANGEROUS_GTFOBIN_SUID or p.startswith(("/tmp/", "/var/tmp/", "/usr/local/")):
+            risky_suid.append(p)
+    if risky_suid:
+        cmds = [f"chmod u-s {shlex.quote(p)}" for p in risky_suid[:10]]
+        findings.append(
+            Finding(
+                id="hygiene-dangerous-suid",
+                category="persistence",
+                severity=Severity.CRITICAL,
+                title=f"Binaire(s) SUID à risque d'élévation de privilèges ({len(risky_suid)})",
+                summary=f"SUID anormal : {', '.join(risky_suid[:6])}.",
+                evidence="\n".join(risky_suid),
+                explanation=(
+                    "Un bit SUID root sur un interpréteur ou utilitaire système (python, bash, find, vim, etc.) "
+                    "ou dans `/tmp` permet à n'importe quel utilisateur local de devenir root trivialement."
+                ),
+                recommendation="Retirez immédiatement le bit SUID (`chmod u-s <binaire>`) sur tout binaire non légitime.",
+                remediation=RemediationAction(
+                    id="fix-dangerous-suid",
+                    title="Retirer le bit SUID des binaires à risque détectés",
+                    description="Supprime le bit SUID (`chmod u-s`) sur les binaires anormaux.",
+                    commands=cmds,
+                    risk_level=RiskLevel.MEDIUM,
+                    requires_root=True,
+                    crash_warning="Vérifiez qu'aucun outil interne légitime n'a volontairement besoin du bit SUID avant d'exécuter.",
+                ),
+            )
+        )
+
+    return findings
+
+
+def collect_hygiene_and_persistence_findings(executor: CommandExecutor, os_info: OSInfo) -> list[Finding]:
+    """Run all workstation/developer security hygiene and persistence checks (read-only, zero secrets stored)."""
+    _ = os_info
+    findings: list[Finding] = []
+    findings.extend(_check_ssh_private_keys(executor))
+    findings.extend(_check_exposed_credential_files(executor))
+    findings.extend(_check_shell_history_leaks(executor))
+    findings.extend(_check_persistence_and_runtime(executor))
+    return findings

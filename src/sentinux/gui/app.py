@@ -62,9 +62,18 @@ from sentinux.models import (
     Finding,
     GeneratedScriptRecord,
     HardwareInfo,
+    ScheduleConfig,
     Severity,
     TargetConfig,
     TargetMode,
+)
+from sentinux.scheduler import (
+    disable_schedule,
+    enable_schedule,
+    get_schedule_status,
+    load_schedule_config,
+    run_scheduled_watch_audit,
+    send_desktop_notification,
 )
 from sentinux.script_generator import generate_remediation_script, list_generated_scripts
 from sentinux.secrets_vault import delete_api_key, has_api_key, store_api_key
@@ -88,6 +97,12 @@ CAPTURE_KEYS: list[tuple[int, str]] = [
     (10, "cap_10"),
     (20, "cap_20"),
     (30, "cap_30"),
+]
+
+CADENCE_KEYS: list[tuple[str, str]] = [
+    ("hourly", "cad_hourly"),
+    ("daily", "cad_daily"),
+    ("weekly", "cad_weekly"),
 ]
 
 SEVERITY_FILTER_KEYS: list[tuple[str, str]] = [
@@ -157,6 +172,7 @@ class SentinuxWindow(Gtk.ApplicationWindow):
         self._apply_theme(self._light_mode, save=False)
         self._on_provider_changed(auto_fetch=auto_fetch_models, save_pref=False)
         self._refresh_known_view()
+        self._refresh_monitoring_view()
         self._refresh_privacy_history_view()
 
     def _capture_form_state(self) -> dict:
@@ -170,6 +186,8 @@ class SentinuxWindow(Gtk.ApplicationWindow):
             "sudo": self.chk_sudo.get_active(),
             "sudo_pass": self.entry_sudo_pass.get_text(),
             "hardening": self.chk_hardening.get_active(),
+            "containers": self.chk_containers.get_active(),
+            "hygiene": self.chk_hygiene.get_active(),
             "packages": self.chk_packages.get_active(),
             "cve": self.chk_cve.get_active(),
             "network": self.chk_network.get_active(),
@@ -202,6 +220,8 @@ class SentinuxWindow(Gtk.ApplicationWindow):
         self.entry_sudo_pass.set_visible(st["sudo"])
         self.entry_sudo_pass.set_text(st["sudo_pass"])
         self.chk_hardening.set_active(st["hardening"])
+        self.chk_containers.set_active(st.get("containers", True))
+        self.chk_hygiene.set_active(st.get("hygiene", True))
         self.chk_packages.set_active(st["packages"])
         self.chk_cve.set_active(st["cve"])
         self.chk_network.set_active(st["network"])
@@ -373,6 +393,7 @@ class SentinuxWindow(Gtk.ApplicationWindow):
         self.stack.add_named(self._wrap_scroll(self._build_network_page()), "network")
         self.stack.add_named(self._wrap_scroll(self._build_cves_page()), "cves")
         self.stack.add_named(self._wrap_scroll(self._build_known_page()), "known")
+        self.stack.add_named(self._wrap_scroll(self._build_monitoring_page()), "monitoring")
         self.stack.add_named(self._wrap_scroll(self._build_privacy_history_page()), "privacy")
 
         right_col.append(self.stack)
@@ -447,6 +468,7 @@ class SentinuxWindow(Gtk.ApplicationWindow):
         rail.append(make_label(t("nav_sec_governance"), wrap=False, css_classes=["nav-section-label"]))
         gov_specs = [
             ("known", "emblem-ok-symbolic", t("nav_known"), True),
+            ("monitoring", "alarm-symbolic", t("nav_monitoring"), True),
             ("privacy", "channel-secure-symbolic", t("nav_privacy"), False),
         ]
         for key, icon, text, has_badge in gov_specs:
@@ -481,6 +503,8 @@ class SentinuxWindow(Gtk.ApplicationWindow):
                 btn.remove_css_class("nav-active")
         if page_key == "known":
             self._refresh_known_view()
+        elif page_key == "monitoring":
+            self._refresh_monitoring_view()
         elif page_key == "privacy":
             self._refresh_privacy_history_view()
         elif page_key == "hardware":
@@ -560,6 +584,11 @@ class SentinuxWindow(Gtk.ApplicationWindow):
         self.dash_hw_card.append(self.dash_hw_label)
         self.dash_hw_card.append(btn_hw_details)
         page.append(self.dash_hw_card)
+
+        self.dash_diff_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        self.dash_diff_card.add_css_class("card")
+        self.dash_diff_card.set_visible(False)
+        page.append(self.dash_diff_card)
 
         self.dash_ai_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         self.dash_ai_card.add_css_class("card-ai")
@@ -920,6 +949,8 @@ class SentinuxWindow(Gtk.ApplicationWindow):
         scope_card.add_css_class("card")
         scope_card.append(make_label(t("scan_sec_scope"), css_classes=["card-title"]))
         self.chk_hardening = make_check_button(t("scan_opt_hardening"), active=True)
+        self.chk_containers = make_check_button(t("scan_opt_containers"), active=True)
+        self.chk_hygiene = make_check_button(t("scan_opt_hygiene"), active=True)
         self.chk_packages = make_check_button(t("scan_opt_packages"), active=True)
         self.chk_cve = make_check_button(t("scan_opt_cve"), active=True)
         self.chk_network = make_check_button(t("scan_opt_network"), active=True)
@@ -928,6 +959,8 @@ class SentinuxWindow(Gtk.ApplicationWindow):
 
         for w in (
             self.chk_hardening,
+            self.chk_containers,
+            self.chk_hygiene,
             self.chk_packages,
             self.chk_cve,
             self.chk_network,
@@ -1182,6 +1215,207 @@ class SentinuxWindow(Gtk.ApplicationWindow):
         page.append(self.known_content_box)
         return page
 
+    # ── PAGE 6B: Continuous Monitoring & Baseline Diff ─────────────────────
+
+    def _build_monitoring_page(self) -> Gtk.Widget:
+        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16)
+        page.add_css_class("page-container")
+        page.append(make_page_header(t("mon_title"), t("mon_subtitle")))
+
+        sched_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        sched_card.add_css_class("card")
+
+        top_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        lbl_t = make_label(t("mon_sched_card_title"), css_classes=["card-title"])
+        lbl_t.set_hexpand(True)
+        self.pill_sched_status = make_pill(t("mon_status_inactive"), "info")
+        top_row.append(lbl_t)
+        top_row.append(self.pill_sched_status)
+        sched_card.append(top_row)
+        sched_card.append(make_label(t("mon_sched_desc"), css_classes=["dim-text"]))
+
+        cad_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        cad_row.append(make_label(t("mon_cadence_lbl"), wrap=False, css_classes=["dim-text"]))
+        self.dd_cadence, _ = make_ellipsized_dropdown([t(k) for _, k in CADENCE_KEYS])
+        self.dd_cadence.set_selected(1)  # daily
+        cad_row.append(self.dd_cadence)
+        sched_card.append(cad_row)
+
+        self.chk_sched_notify = make_check_button(t("mon_chk_notify"), active=True)
+        self.chk_sched_only_reg = make_check_button(t("mon_chk_only_reg"), active=True)
+        sched_card.append(self.chk_sched_notify)
+        sched_card.append(self.chk_sched_only_reg)
+
+        btns_flow = Gtk.FlowBox()
+        btns_flow.set_selection_mode(Gtk.SelectionMode.NONE)
+        btns_flow.set_row_spacing(8)
+        btns_flow.set_column_spacing(8)
+
+        self.btn_sched_enable = Gtk.Button(label=t("mon_btn_enable"))
+        self.btn_sched_enable.add_css_class("nav-cta")
+        self.btn_sched_enable.connect("clicked", self._on_schedule_enable_clicked)
+
+        self.btn_sched_disable = Gtk.Button(label=t("mon_btn_disable"))
+        self.btn_sched_disable.add_css_class("btn-secondary")
+        self.btn_sched_disable.connect("clicked", self._on_schedule_disable_clicked)
+
+        self.btn_sched_test_notif = Gtk.Button(label=t("mon_btn_test_notify"))
+        self.btn_sched_test_notif.add_css_class("btn-ghost")
+        self.btn_sched_test_notif.connect("clicked", self._on_test_notification_clicked)
+
+        self.btn_sched_run_now = Gtk.Button(label=t("mon_btn_run_now"))
+        self.btn_sched_run_now.add_css_class("btn-secondary")
+        self.btn_sched_run_now.connect("clicked", self._on_watch_run_now_clicked)
+
+        for b in (self.btn_sched_enable, self.btn_sched_disable, self.btn_sched_test_notif, self.btn_sched_run_now):
+            btns_flow.append(b)
+        sched_card.append(btns_flow)
+
+        self.lbl_sched_meta = make_label("", css_classes=["dim-text"], selectable=True)
+        sched_card.append(self.lbl_sched_meta)
+        page.append(sched_card)
+
+        self.mon_diff_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        self.mon_diff_box.add_css_class("card")
+        page.append(self.mon_diff_box)
+        return page
+
+    def _refresh_monitoring_view(self) -> None:
+        st = get_schedule_status()
+        is_active = bool(st["systemd_active"])
+        for cls in ("pill-known", "pill-info", "pill-medium"):
+            self.pill_sched_status.remove_css_class(cls)
+        if is_active:
+            self.pill_sched_status.set_text(t("mon_status_active"))
+            self.pill_sched_status.add_css_class("pill-known")
+        elif st["enabled"]:
+            self.pill_sched_status.set_text(t("mon_status_active"))
+            self.pill_sched_status.add_css_class("pill-medium")
+        else:
+            self.pill_sched_status.set_text(t("mon_status_inactive"))
+            self.pill_sched_status.add_css_class("pill-info")
+
+        cad_val = str(st.get("cadence") or "daily")
+        cad_idx = next((i for i, (c, _k) in enumerate(CADENCE_KEYS) if c == cad_val), 1)
+        self.dd_cadence.set_selected(cad_idx)
+        self.chk_sched_notify.set_active(bool(st.get("notify_desktop", True)))
+        self.chk_sched_only_reg.set_active(bool(st.get("notify_only_regressions", True)))
+
+        meta_parts: list[str] = []
+        if st.get("next_trigger"):
+            meta_parts.append(t("mon_next_run_fmt", next_run=st["next_trigger"]))
+        if st.get("last_run_at"):
+            meta_parts.append(
+                t(
+                    "mon_last_run_fmt",
+                    last_run=str(st["last_run_at"])[:19].replace("T", " "),
+                    status=st.get("last_status") or "-",
+                )
+            )
+        self.lbl_sched_meta.set_text("\n".join(meta_parts))
+
+        clear_box(self.mon_diff_box)
+        self.mon_diff_box.append(make_label(t("mon_diff_card_title"), css_classes=["card-title"]))
+        rep = self.current_report
+        if not rep or not rep.diff:
+            self.mon_diff_box.append(
+                make_empty_state("alarm-symbolic", t("mon_diff_empty_title"), t("mon_diff_empty_desc"))
+            )
+            return
+
+        d = rep.diff
+        hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        badge_txt = (
+            t("dash_diff_regression")
+            if d.has_regressions
+            else (t("dash_diff_improved") if d.score_delta > 0 or d.resolved_findings else t("dash_diff_stable"))
+        )
+        badge_var = "critical" if d.has_regressions else ("known" if d.score_delta > 0 or d.resolved_findings else "info")
+        hdr.append(make_pill(badge_txt, badge_var))
+        hdr.append(make_pill(f"{d.previous_score} → {rep.security_score}/100 ({d.score_delta:+d})", badge_var))
+        hdr.append(make_label(f"vs {d.previous_report_id} ({d.previous_created_at[:19].replace('T', ' ')})", css_classes=["dim-text"]))
+        self.mon_diff_box.append(hdr)
+
+        has_any = False
+        for heading_key, items, row_cls in (
+            ("mon_diff_new_findings", d.new_finding_titles, "data-row-alert"),
+            ("mon_diff_escalations", d.severity_escalations, "data-row-alert"),
+            ("mon_diff_new_ports", d.new_exposed_ports, "data-row-alert"),
+            ("mon_diff_new_cves", d.new_cves, "data-row-alert"),
+            ("mon_diff_resolved_findings", d.resolved_finding_titles, "data-row"),
+        ):
+            if not items:
+                continue
+            has_any = True
+            self.mon_diff_box.append(make_label(t(heading_key, count=len(items)), css_classes=["sub-heading"]))
+            for it in items[:20]:
+                row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+                row.add_css_class(row_cls)
+                row.append(make_label(it, css_classes=["body-text"], selectable=True))
+                self.mon_diff_box.append(row)
+
+        if not has_any:
+            self.mon_diff_box.append(make_label(t("mon_diff_no_changes"), css_classes=["dim-text"]))
+
+    def _on_schedule_enable_clicked(self, *_args) -> None:
+        idx = self.dd_cadence.get_selected()
+        cadence = CADENCE_KEYS[idx][0] if 0 <= idx < len(CADENCE_KEYS) else "daily"
+        cfg: ScheduleConfig = load_schedule_config()
+        cfg.cadence = cadence
+        cfg.notify_desktop = self.chk_sched_notify.get_active()
+        cfg.notify_only_regressions = self.chk_sched_only_reg.get_active()
+        ok, msg = enable_schedule(cfg)
+        self._refresh_monitoring_view()
+        self.lbl_sched_meta.set_text(msg)
+        if not ok:
+            self._show_info_dialog("Schedule", msg)
+
+    def _on_schedule_disable_clicked(self, *_args) -> None:
+        _ok, msg = disable_schedule()
+        self._refresh_monitoring_view()
+        self.lbl_sched_meta.set_text(msg)
+
+    def _on_test_notification_clicked(self, *_args) -> None:
+        ok, msg = send_desktop_notification(
+            t("mon_test_notif_title"),
+            t("mon_test_notif_body"),
+            urgency="normal",
+        )
+        self.lbl_sched_meta.set_text(msg)
+        if not ok:
+            self._show_info_dialog("Notification", msg)
+
+    def _on_watch_run_now_clicked(self, *_args) -> None:
+        self.btn_sched_run_now.set_sensitive(False)
+        self.btn_sched_run_now.set_label(t("mon_running_now"))
+
+        def _worker() -> None:
+            try:
+                report, _notified, msg = run_scheduled_watch_audit(force_notify=self.chk_sched_notify.get_active())
+
+                def _done() -> bool:
+                    self.btn_sched_run_now.set_sensitive(True)
+                    self.btn_sched_run_now.set_label(t("mon_btn_run_now"))
+                    self.render_report(report)
+                    self._refresh_monitoring_view()
+                    self._refresh_privacy_history_view()
+                    self.lbl_sched_meta.set_text(msg)
+                    return False
+
+                GLib.idle_add(_done)
+            except Exception as exc:
+                err_txt = str(exc)
+
+                def _err() -> bool:
+                    self.btn_sched_run_now.set_sensitive(True)
+                    self.btn_sched_run_now.set_label(t("mon_btn_run_now"))
+                    self._show_info_dialog("Error", err_txt)
+                    return False
+
+                GLib.idle_add(_err)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
     # ── PAGE 7: Privacy & Rollback ─────────────────────────────────────────
 
     def _build_privacy_history_page(self) -> Gtk.Widget:
@@ -1244,6 +1478,8 @@ class SentinuxWindow(Gtk.ApplicationWindow):
         ai_cfg = self._get_ai_config()
         return AuditOptions(
             include_hardening=self.chk_hardening.get_active(),
+            include_containers=self.chk_containers.get_active(),
+            include_hygiene=self.chk_hygiene.get_active(),
             include_packages=self.chk_packages.get_active(),
             include_cve_lookup=self.chk_cve.get_active(),
             include_network=self.chk_network.get_active(),
@@ -1546,6 +1782,11 @@ class SentinuxWindow(Gtk.ApplicationWindow):
         self._set_nav_badge("findings", active_problems, alert=any(f.severity in (Severity.CRITICAL, Severity.HIGH) for f in report.findings))
         self._set_nav_badge("network", leaks_n, alert=leaks_n > 0)
         self._set_nav_badge("cves", len(report.vulnerabilities), alert=len(report.vulnerabilities) > 0)
+        if report.diff:
+            diff_n = len(report.diff.new_findings) + len(report.diff.new_exposed_ports) + len(report.diff.new_cves)
+            self._set_nav_badge("monitoring", diff_n, alert=report.diff.has_regressions, ok=(not report.diff.has_regressions and diff_n == 0))
+        else:
+            self._set_nav_badge("monitoring", 0)
 
         self._render_dashboard(report)
         self._update_dashboard_hw_strip()
@@ -1557,6 +1798,7 @@ class SentinuxWindow(Gtk.ApplicationWindow):
         self._apply_findings_filter()
         self._render_network(report)
         self._render_cves(report)
+        self._refresh_monitoring_view()
         self._render_privacy_inspector(report)
         self._update_selection_controls()
 
@@ -1592,6 +1834,43 @@ class SentinuxWindow(Gtk.ApplicationWindow):
         self.kpi_known.set_text(str(known_n))
         self.kpi_exposed.set_text(str(exposed_n))
         self.kpi_leaks.set_text(str(leaks_n))
+
+        clear_box(self.dash_diff_card)
+        if report.diff:
+            d = report.diff
+            self.dash_diff_card.set_visible(True)
+            d_top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            d_lbl = make_label(t("dash_diff_title"), css_classes=["card-title"])
+            d_lbl.set_hexpand(True)
+            d_top.append(d_lbl)
+            badge_txt = (
+                t("dash_diff_regression")
+                if d.has_regressions
+                else (t("dash_diff_improved") if d.score_delta > 0 or d.resolved_findings else t("dash_diff_stable"))
+            )
+            badge_var = "critical" if d.has_regressions else ("known" if d.score_delta > 0 or d.resolved_findings else "info")
+            d_top.append(make_pill(badge_txt, badge_var))
+            btn_diff = Gtk.Button(label=t("dash_btn_diff_details"))
+            btn_diff.add_css_class("btn-ghost")
+            btn_diff.connect("clicked", lambda *_: self._navigate("monitoring"))
+            d_top.append(btn_diff)
+            self.dash_diff_card.append(d_top)
+            self.dash_diff_card.append(
+                make_label(
+                    t(
+                        "dash_diff_summary_fmt",
+                        prev=d.previous_score,
+                        delta=d.score_delta,
+                        new_f=len(d.new_findings),
+                        res_f=len(d.resolved_findings),
+                        ports=len(d.new_exposed_ports),
+                        cves=len(d.new_cves),
+                    ),
+                    css_classes=["dim-text"],
+                )
+            )
+        else:
+            self.dash_diff_card.set_visible(False)
 
         clear_box(self.dash_ai_card)
         if report.ai_summary:

@@ -6,12 +6,15 @@ from collections.abc import Callable
 from pathlib import Path
 
 from sentinux.ai.analyzer import analyze_report_with_ai
+from sentinux.collectors.containers import collect_container_and_sandbox_findings
 from sentinux.collectors.hardening import run_hardening_collectors
 from sentinux.collectors.hardware import collect_hardware_info
+from sentinux.collectors.hygiene import collect_hygiene_and_persistence_findings
 from sentinux.collectors.network import collect_network_audit
 from sentinux.collectors.os_detect import detect_os
 from sentinux.collectors.packages import collect_package_audit
 from sentinux.config import get_reports_dir
+from sentinux.diff_engine import compute_audit_diff
 from sentinux.executors import create_executor
 from sentinux.executors.base import CommandExecutor
 from sentinux.known_findings import (
@@ -101,6 +104,14 @@ def list_saved_reports() -> list[AuditReport]:
     return reports
 
 
+def find_previous_report(target_label: str, *, exclude_report_id: str = "") -> AuditReport | None:
+    """Return the most recent saved report for the same target_label (excluding exclude_report_id)."""
+    for rep in list_saved_reports():
+        if rep.target_label == target_label and rep.report_id != exclude_report_id:
+            return rep
+    return None
+
+
 def export_report_markdown(report: AuditReport) -> str:
     """Render an AuditReport as a clean Markdown security report."""
     lines = [
@@ -130,6 +141,19 @@ def export_report_markdown(report: AuditReport) -> str:
                 f"- **Mémoire RAM** : {hw.ram_total_gb} Go{ram_spec} (utilisée : {hw.ram_used_gb} Go / {hw.ram_percent}%)",
                 f"- **Disques** : {disk_summary}",
                 f"- **GPU** : {', '.join(hw.gpus) or 'non détecté'}",
+                "",
+            ]
+        )
+
+    if report.diff:
+        d = report.diff
+        lines.extend(
+            [
+                "## Évolution par rapport à l'audit précédent (Diff)",
+                f"- **Rapport précédent** : `{d.previous_report_id}` ({d.previous_score}/100, Note {d.previous_grade})",
+                f"- **Évolution du score** : `{d.score_delta:+d}` point(s)",
+                f"- **Nouvelles failles** : {len(d.new_findings)} | **Failles résolues** : {len(d.resolved_findings)}",
+                f"- **Nouveaux ports exposés** : {len(d.new_exposed_ports)} | **Nouvelles CVE** : {len(d.new_cves)}",
                 "",
             ]
         )
@@ -229,11 +253,19 @@ def run_full_audit(
             )
 
         if options.include_hardening:
-            _emit("Analyse de la configuration système (SSH, pare-feu, noyau, permissions, services)...", 30)
+            _emit("Analyse de la configuration système (SSH, pare-feu, noyau, permissions, services)...", 24)
             findings.extend(run_hardening_collectors(exec_obj, os_info))
 
+        if options.include_containers:
+            _emit("Audit des conteneurs Docker/Podman et sandboxes Flatpak/Snap...", 38)
+            findings.extend(collect_container_and_sandbox_findings(exec_obj, os_info))
+
+        if options.include_hygiene:
+            _emit("Analyse hygiène poste/dev (clés SSH, secrets exposés, persistance, SUID)...", 50)
+            findings.extend(collect_hygiene_and_persistence_findings(exec_obj, os_info))
+
         if options.include_packages:
-            _emit("Analyse des paquets logiciels et des vulnérabilités CVE...", 50)
+            _emit("Analyse des paquets logiciels et des vulnérabilités CVE...", 62)
             pkg_findings, vulns, pkg_notes = collect_package_audit(
                 exec_obj,
                 os_info,
@@ -244,7 +276,7 @@ def run_full_audit(
             warnings.extend(pkg_notes)
 
         if options.include_network:
-            _emit("Analyse du trafic réseau entrant/sortant et recherche de fuites sensibles...", 70)
+            _emit("Analyse du trafic réseau entrant/sortant et recherche de fuites sensibles...", 76)
             network_result, net_findings = collect_network_audit(
                 exec_obj,
                 capture_seconds=options.network_capture_seconds,
@@ -254,6 +286,8 @@ def run_full_audit(
         apply_known_findings(findings, exec_obj.label)
         findings.sort(key=lambda f: SEVERITY_ORDER.get(f.severity, 99))
         score, grade = compute_security_score(findings)
+
+        previous_report = find_previous_report(exec_obj.label)
 
         report = AuditReport(
             target_label=exec_obj.label,
@@ -268,6 +302,9 @@ def run_full_audit(
             vulnerabilities=vulnerabilities,
             network=network_result,
         )
+
+        if previous_report is not None:
+            report.diff = compute_audit_diff(report, previous_report)
 
         if options.ask_ai:
             _emit(f"Analyse intelligente via {ai_config.provider.value}...", 88)

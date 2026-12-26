@@ -22,6 +22,7 @@ from sentinux.ai.provider import (
 from sentinux.audit_service import (
     acknowledge_report_finding,
     export_report_markdown,
+    find_previous_report,
     list_saved_reports,
     load_report,
     reset_report_finding,
@@ -38,6 +39,7 @@ from sentinux.config import (
     save_ai_model_pref,
     save_ai_provider_pref,
 )
+from sentinux.diff_engine import compute_audit_diff
 from sentinux.executors import create_executor
 from sentinux.i18n import (
     LANGUAGE_ORDER,
@@ -51,13 +53,23 @@ from sentinux.known_findings import load_known_store
 from sentinux.models import (
     AIConfig,
     AIProviderType,
+    AuditDiff,
     AuditOptions,
     AuditReport,
     HardwareInfo,
     NetworkAuditResult,
+    ScheduleConfig,
     Severity,
     TargetConfig,
     TargetMode,
+)
+from sentinux.scheduler import (
+    disable_schedule,
+    enable_schedule,
+    get_schedule_status,
+    load_schedule_config,
+    run_scheduled_watch_audit,
+    send_desktop_notification,
 )
 from sentinux.script_generator import (
     generate_remediation_script,
@@ -71,6 +83,12 @@ app = typer.Typer(
     help="Sentinux — Auditeur et assistant de sécurité Linux (Ubuntu/Debian/Fedora) avec IA locale ou API.",
     no_args_is_help=True,
 )
+schedule_app = typer.Typer(
+    name="schedule",
+    help="Gère la surveillance planifiée légère (timer systemd --user) et les notifications bureau.",
+    no_args_is_help=True,
+)
+app.add_typer(schedule_app, name="schedule")
 console = Console()
 
 SEV_STYLE: dict[Severity, str] = {
@@ -331,6 +349,39 @@ def _render_cves_table(report: AuditReport) -> None:
     console.print(ct)
 
 
+def _render_diff_panel(diff: AuditDiff) -> None:
+    """Render baseline diff vs previous audit report."""
+    delta_style = "bold red" if diff.score_delta < 0 else ("bold green" if diff.score_delta > 0 else "dim")
+    lines = [
+        f"[bold]Rapport précédent :[/bold] {diff.previous_report_id} ({diff.previous_created_at[:19]}) — "
+        f"Score précédent : {diff.previous_score}/100 ({diff.previous_grade}) | "
+        f"Évolution : [{delta_style}]{diff.score_delta:+d} pt(s)[/{delta_style}]",
+        f"[bold]Nouvelles failles :[/bold] {len(diff.new_findings)} | "
+        f"[bold]Failles résolues :[/bold] {len(diff.resolved_findings)} | "
+        f"[bold]Nouveaux ports exposés :[/bold] {len(diff.new_exposed_ports)} | "
+        f"[bold]Nouvelles CVE :[/bold] {len(diff.new_cves)}",
+    ]
+    if diff.new_finding_titles:
+        lines.append("\n[bold red]Nouveaux problèmes :[/bold red]")
+        for item in diff.new_finding_titles[:10]:
+            lines.append(f"  + {item}")
+    if diff.severity_escalations:
+        lines.append("\n[bold yellow]Aggravations de sévérité :[/bold yellow]")
+        for item in diff.severity_escalations[:10]:
+            lines.append(f"  ! {item}")
+    if diff.new_exposed_ports:
+        lines.append("\n[bold red]Nouveaux ports exposés :[/bold red] " + ", ".join(diff.new_exposed_ports[:8]))
+    if diff.new_cves:
+        lines.append("\n[bold yellow]Nouvelles CVE :[/bold yellow] " + ", ".join(diff.new_cves[:8]))
+    if diff.resolved_finding_titles:
+        lines.append("\n[bold green]Problèmes résolus :[/bold green]")
+        for item in diff.resolved_finding_titles[:10]:
+            lines.append(f"  - {item}")
+    border = "red" if diff.has_regressions else ("green" if diff.resolved_findings or diff.score_delta > 0 else "blue")
+    title = "Évolution depuis l'audit précédent (Diff — Régression détectée)" if diff.has_regressions else "Évolution depuis l'audit précédent (Diff)"
+    console.print(Panel("\n".join(lines), title=title, border_style=border))
+
+
 def _render_report_summary(
     report: AuditReport,
     *,
@@ -370,6 +421,9 @@ def _render_report_summary(
         f"[bold]CVE :[/bold] {cve_n}   [bold]ID Rapport :[/bold] {report.report_id}"
     )
     console.print(Panel(header, title="Bilan de Sécurité Sentinux", border_style="cyan"))
+
+    if report.diff:
+        _render_diff_panel(report.diff)
 
     if report.ai_summary:
         ai_lines = [report.ai_summary.executive_summary]
@@ -693,6 +747,8 @@ def audit(
     no_scrub: bool = typer.Option(False, "--no-scrub", help="Désactive l'anonymisation pour une IA locale (jamais recommandé en cloud)."),
     strict_cloud: bool = typer.Option(True, "--strict-cloud/--no-strict-cloud", help="Mode Cloud Strict : n'envoie pas les preuves brutes ni les domaines DNS à une IA en ligne."),
     no_hardening: bool = typer.Option(False, "--no-hardening", help="Désactive les sondes de durcissement système (SSH, pare-feu, sysctl, etc.)."),
+    no_containers: bool = typer.Option(False, "--no-containers", help="Désactive l'audit Docker/Podman (dont bypass UFW) et Flatpak/Snap."),
+    no_hygiene: bool = typer.Option(False, "--no-hygiene", help="Désactive l'analyse hygiène poste/dev (clés SSH, secrets, persistance, SUID)."),
     no_packages: bool = typer.Option(False, "--no-packages", help="Désactive l'audit des paquets logiciels (APT/DNF)."),
     no_cve: bool = typer.Option(False, "--no-cve", help="Désactive la consultation CVE OSV.dev."),
     no_network: bool = typer.Option(False, "--no-network", help="Désactive l'analyse réseau entrant/sortant."),
@@ -740,6 +796,8 @@ def audit(
     )
     options = AuditOptions(
         include_hardening=not no_hardening,
+        include_containers=not no_containers,
+        include_hygiene=not no_hygiene,
         include_packages=not no_packages,
         include_cve_lookup=not no_cve,
         include_network=not no_network,
@@ -1248,6 +1306,107 @@ def sysinfo(
             hw = collect_hardware_info(executor)
 
     _render_hardware_details(hw, target.label)
+
+
+@app.command()
+def diff(
+    current_ref: str = typer.Argument("latest", help="Rapport récent (ID, chemin ou 'latest')."),
+    previous_ref: Optional[str] = typer.Argument(None, help="Rapport de référence précédent (par défaut : l'audit précédent sur la même cible)."),
+) -> None:
+    """Compare un rapport d'audit avec l'audit précédent (nouvelles failles, résolues, ports, CVE, score)."""
+    try:
+        current = load_report(current_ref)
+    except FileNotFoundError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=1) from exc
+
+    if previous_ref:
+        try:
+            previous = load_report(previous_ref)
+        except FileNotFoundError as exc:
+            console.print(f"[red]{exc}[/red]")
+            raise typer.Exit(code=1) from exc
+    else:
+        previous = find_previous_report(current.target_label, exclude_report_id=current.report_id)
+        if previous is None:
+            console.print(
+                f"[yellow]Aucun rapport précédent trouvé pour la cible '{current.target_label}' afin de calculer un diff.[/yellow]"
+            )
+            raise typer.Exit(code=0)
+
+    computed = compute_audit_diff(current, previous)
+    _render_diff_panel(computed)
+
+
+@app.command("watch-run")
+def watch_run(
+    force_notify: bool = typer.Option(False, "--force-notify", help="Envoyer une notification bureau même sans régression."),
+) -> None:
+    """Exécute un audit léger en lecture seule, calcule le diff et notifie le bureau en cas de régression."""
+    report, notified, msg = run_scheduled_watch_audit(force_notify=force_notify)
+    console.print(
+        f"[bold cyan]Sentinux watch-run terminé[/bold cyan] — Score : [bold]{report.security_score}/100 ({report.risk_grade})[/bold] "
+        f"(rapport {report.report_id})"
+    )
+    if report.diff:
+        _render_diff_panel(report.diff)
+    console.print(f"[{'green' if notified else 'dim'}]{msg}[/{'green' if notified else 'dim'}]")
+
+
+@schedule_app.command("status")
+def schedule_status_cmd() -> None:
+    """Affiche l'état de la surveillance planifiée (systemd --user) et des notifications bureau."""
+    st = get_schedule_status()
+    active_txt = "[bold green]ACTIF (systemd --user)[/bold green]" if st["systemd_active"] else (
+        "[yellow]Configuré (timer inactif)[/yellow]" if st["enabled"] else "[dim]Désactivé[/dim]"
+    )
+    lines = [
+        f"[bold]État :[/bold] {active_txt}",
+        f"[bold]Fréquence :[/bold] {st['cadence']}   |   [bold]Prochaine exécution :[/bold] {st['next_trigger'] or '-'}",
+        f"[bold]Notifications bureau :[/bold] {'Activées' if st['notify_desktop'] else 'Désactivées'} "
+        f"({'régressions uniquement' if st['notify_only_regressions'] else 'toujours notifier'})",
+        f"[bold]Dernière exécution :[/bold] {str(st['last_run_at'] or '-')[:19]}   |   [bold]Rapport :[/bold] {st['last_report_id'] or '-'}",
+    ]
+    if st["last_status"]:
+        lines.append(f"[bold]Dernier résultat :[/bold] {st['last_status']}")
+    console.print(Panel("\n".join(lines), title="Surveillance Planifiée Sentinux", border_style="cyan"))
+
+
+@schedule_app.command("enable")
+def schedule_enable_cmd(
+    cadence: str = typer.Option("daily", "--cadence", "-c", help="Fréquence : hourly, daily, weekly ou expression OnCalendar systemd."),
+    notify: bool = typer.Option(True, "--notify/--no-notify", help="Activer les notifications natives sur le bureau (Ubuntu/Debian/Fedora)."),
+    only_regressions: bool = typer.Option(True, "--only-regressions/--always-notify", help="Notifier uniquement en cas de régression (recommandé)."),
+) -> None:
+    """Active la surveillance planifiée légère via un timer systemd --user (Ubuntu/Debian/Fedora)."""
+    cfg: ScheduleConfig = load_schedule_config()
+    cfg.cadence = cadence
+    cfg.notify_desktop = notify
+    cfg.notify_only_regressions = only_regressions
+    ok, msg = enable_schedule(cfg)
+    console.print(f"[{'green' if ok else 'yellow'}]{msg}[/{'green' if ok else 'yellow'}]")
+    if not ok:
+        raise typer.Exit(code=1)
+
+
+@schedule_app.command("disable")
+def schedule_disable_cmd() -> None:
+    """Désactive la surveillance planifiée systemd --user."""
+    ok, msg = disable_schedule()
+    console.print(f"[{'green' if ok else 'yellow'}]{msg}[/{'green' if ok else 'yellow'}]")
+
+
+@schedule_app.command("test-notify")
+def schedule_test_notify_cmd() -> None:
+    """Envoie une notification bureau de test (notify-send / D-Bus org.freedesktop.Notifications)."""
+    ok, msg = send_desktop_notification(
+        "Sentinux — Test de notification",
+        "Les notifications de surveillance sécurité fonctionnent correctement sur ce bureau Linux.",
+        urgency="normal",
+    )
+    console.print(f"[{'green' if ok else 'red'}]{msg}[/{'green' if ok else 'red'}]")
+    if not ok:
+        raise typer.Exit(code=1)
 
 
 @app.command()

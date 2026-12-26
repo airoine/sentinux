@@ -1,5 +1,5 @@
 Name:           sentinux
-Version:        1.1.1
+Version:        1.2.0
 Release:        1%{?dist}
 Summary:        AI-assisted Linux security auditor & network leak analyzer (CLI + GTK4)
 
@@ -21,6 +21,7 @@ Requires:       python3-dotenv
 Recommends:     python3-gobject
 Recommends:     gtk4
 Recommends:     libsecret
+Recommends:     libnotify
 Recommends:     tcpdump
 
 %description
@@ -74,6 +75,12 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/sentinux.desktop
 %{_datadir}/icons/hicolor/scalable/apps/sentinux.svg
 
 %changelog
+* Sat Dec 26 2026 Sentinux Contributors - 1.2.0-1
+- Add Docker/Podman container security & Flatpak/Snap sandbox collector (including Docker UFW firewall bypass detection)
+- Add 100% local workstation/dev hygiene & persistence collector (unencrypted SSH keys, exposed secrets, shell history secret count without recording values, /etc/ld.so.preload, suspicious cron/autostart, deleted running binaries, dangerous SUID)
+- Add automatic baseline Diff between consecutive audits (Dashboard, Monitoring view, `sentinux diff`, Markdown export)
+- Add lightweight scheduled monitoring via `systemd --user` timers and native Linux desktop notifications (`notify-send` + D-Bus fallback) for Ubuntu, Debian, and Fedora (`sentinux schedule` & `sentinux watch-run`)
+
 * Sat Dec 26 2026 Sentinux Contributors - 1.1.1-1
 - Simplify AI model selector in GTK 4 UI by removing the redundant text input below the searchable model dropdown
 

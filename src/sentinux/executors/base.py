@@ -49,6 +49,11 @@ class CommandExecutor(ABC):
     def file_exists(self, path: str, *, use_sudo: bool = False) -> bool:
         """Return True if the file exists on the target."""
 
+    def command_exists(self, binary: str) -> bool:
+        """Return True if an executable binary is available in PATH on the target."""
+        res = self.run(f"command -v {binary}", timeout=5)
+        return res.ok and bool(res.stdout.strip())
+
     def close(self) -> None:  # noqa: B027
         """Release any underlying transport resources (optional hook for subclasses)."""
 

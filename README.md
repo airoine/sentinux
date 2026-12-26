@@ -31,6 +31,7 @@ Full guides and visual walkthroughs are available in the **[Sentinux GitHub Wiki
 - [AI Providers, Encrypted Vault & Fail-Closed Privacy Shield](https://github.com/airoine/sentinux/wiki/AI-Providers-and-Privacy-Shield)
 - [Read-Only Bash Remediation Scripts](https://github.com/airoine/sentinux/wiki/Read-Only-Remediation-Scripts)
 - [Network Leak & Hardware Audits](https://github.com/airoine/sentinux/wiki/Network-and-Hardware-Audit)
+- [Containers, Dev Hygiene & Continuous Monitoring](https://github.com/airoine/sentinux/wiki/Containers-Hygiene-and-Monitoring)
 - [Known Findings Triage & History](https://github.com/airoine/sentinux/wiki/Known-Findings-Triage)
 
 ---
@@ -42,6 +43,13 @@ Full guides and visual walkthroughs are available in the **[Sentinux GitHub Wiki
   - **Ubuntu / Debian**: `apt`, `dpkg`, `ufw`, `AppArmor`, `unattended-upgrades`.
   - **Fedora**: `dnf`, `rpm`, `firewalld`, `SELinux`, `dnf-automatic`.
   - Checks SSH configuration, host firewall, MAC status, kernel `sysctl`, sensitive file permissions (`/etc/shadow`, `~/.ssh`), UID 0 accounts, `sudoers`, risky `systemd` services, and known package CVEs via **OSV.dev**.
+- **Docker / Podman & Desktop Sandbox Auditing (Flatpak / Snap)**:
+  - Detects the classic **Docker UFW/firewall bypass** (`0.0.0.0` host port bindings bypassing UFW rules), `--privileged` containers, mounted `docker.sock`/`podman.sock`, dangerous capabilities, shared host namespaces, root containers, `docker` group members, overly broad **Flatpak** permissions (`--filesystem=host`), and **Snap** `classic` confinement.
+- **Workstation & Dev Hygiene + Persistence Auditing (100% Local, Zero Secret Storage)**:
+  - Flags SSH private keys without a passphrase, bad key permissions, weak algorithms, overly permissive credential/dotenv files (`.aws/credentials`, `.kube/config`, `.netrc`, `.git-credentials`, `.env`), shell history secret leaks (counts & categories only — never stores secret text), `/etc/ld.so.preload`, suspicious `cron`/`autostart`/`systemd --user` persistence, processes running from deleted binaries, and dangerous SUID binaries.
+- **Automatic Baseline Diff & Lightweight Scheduled Monitoring (`systemd --user` + Desktop Notifications)**:
+  - Automatically compares every audit with the previous report for the same target (score delta, new/resolved findings, escalations, newly exposed ports, new CVEs).
+  - Optional lightweight **`systemd --user` timer** (`hourly`, `daily`, `weekly`) with native Linux desktop notifications (`notify-send` / D-Bus fallback) alerting only on security regressions across **Ubuntu, Debian, and Fedora**.
 - **Inbound & Outbound Network Analysis + Cleartext Leak Detection**:
   - Lists exposed vs. localhost-only listening ports, active connections mapped to process/PID and `/proc/<pid>/exe`, active DNS servers and observed DNS queries, and timed `tcpdump` capture (with automatic socket-polling fallback) scanning unencrypted traffic for leaked credentials, API keys, private keys, and Luhn credit card numbers (samples automatically redacted).
 - **Complete PC & Server Hardware Inventory**:
@@ -71,9 +79,13 @@ Full guides and visual walkthroughs are available in the **[Sentinux GitHub Wiki
 | :---: | :---: |
 | ![Hardware Specs](docs/screenshots/05-hardware-specs.png) | ![Network & Leaks](docs/screenshots/06-network-leaks.png) |
 
-| AI Privacy Inspector & History | Light Theme (GNOME Adwaita Light) |
+| Continuous Monitoring (`systemd --user`) & Baseline Diff | AI Privacy Inspector & History |
 | :---: | :---: |
-| ![AI Privacy Inspector](docs/screenshots/08-privacy-inspector.png) | ![Dashboard Light Mode](docs/screenshots/02-dashboard-light.png) |
+| ![Continuous Monitoring & Diff](docs/screenshots/10-monitoring-diff.png) | ![AI Privacy Inspector](docs/screenshots/08-privacy-inspector.png) |
+
+| Known Findings Triage & Audit Trail | Light Theme (GNOME Adwaita Light) |
+| :---: | :---: |
+| ![Known Findings](docs/screenshots/07-known-findings.png) | ![Dashboard Light Mode](docs/screenshots/02-dashboard-light.png) |
 
 ### Server CLI Output
 
@@ -91,16 +103,16 @@ Grab the latest `.deb` or `.rpm` from **[GitHub Releases](https://github.com/air
 
 ```bash
 # Ubuntu / Debian Desktop (CLI + GTK 4 desktop app + menu icon)
-sudo apt install ./sentinux_1.1.1_all.deb
+sudo apt install ./sentinux_1.2.0_all.deb
 
 # Ubuntu / Debian Headless Server (CLI only, no GTK dependencies)
-sudo apt install --no-install-recommends ./sentinux_1.1.1_all.deb
+sudo apt install --no-install-recommends ./sentinux_1.2.0_all.deb
 
 # Fedora Workstation (CLI + GTK 4 desktop app + menu icon)
-sudo dnf install ./sentinux-1.1.1-1.*.noarch.rpm
+sudo dnf install ./sentinux-1.2.0-1.*.noarch.rpm
 
 # Fedora Server (CLI only)
-sudo dnf install --setopt=install_weak_deps=False ./sentinux-1.1.1-1.*.noarch.rpm
+sudo dnf install --setopt=install_weak_deps=False ./sentinux-1.2.0-1.*.noarch.rpm
 ```
 
 ### Option 2 — Build Locally from Source
@@ -111,12 +123,12 @@ cd sentinux
 
 # Debian / Ubuntu .deb
 ./packaging/build-deb.sh
-sudo apt install ./dist/sentinux_1.1.1_all.deb
+sudo apt install ./dist/sentinux_1.2.0_all.deb
 
 # Fedora .rpm
 sudo dnf install rpm-build desktop-file-utils python3-devel
 ./packaging/build-rpm.sh
-sudo dnf install ./dist/sentinux-1.1.1-1.*.noarch.rpm
+sudo dnf install ./dist/sentinux-1.2.0-1.*.noarch.rpm
 ```
 
 ### Option 3 — Universal Installer Script
@@ -172,6 +184,15 @@ sentinux sysinfo --json
 
 # Dedicated inbound/outbound network & cleartext leak analysis
 sentinux network --duration 15 --sudo
+
+# Compare latest audit against previous baseline (Diff)
+sentinux diff
+
+# Activate lightweight scheduled monitoring (systemd --user) & desktop notifications
+sentinux schedule enable --cadence daily --notify --only-regressions
+sentinux schedule status
+sentinux schedule test-notify
+sentinux watch-run
 
 # Known findings triage & audit trail
 sentinux ack latest service-avahi-daemon-service --reason "mDNS needed on office LAN"

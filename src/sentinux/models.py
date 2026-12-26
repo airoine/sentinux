@@ -463,10 +463,51 @@ class HardwareInfo(SerializableModel):
 
 
 @dataclass
+class AuditDiff(SerializableModel):
+    """Comparison summary between the current audit report and a previous baseline report."""
+
+    previous_report_id: str
+    previous_created_at: str = ""
+    previous_score: int = 100
+    previous_grade: str = "A"
+    score_delta: int = 0
+    new_findings: list[str] = field(default_factory=list)
+    new_finding_titles: list[str] = field(default_factory=list)
+    resolved_findings: list[str] = field(default_factory=list)
+    resolved_finding_titles: list[str] = field(default_factory=list)
+    severity_escalations: list[str] = field(default_factory=list)
+    new_exposed_ports: list[str] = field(default_factory=list)
+    closed_exposed_ports: list[str] = field(default_factory=list)
+    new_cves: list[str] = field(default_factory=list)
+    resolved_cves: list[str] = field(default_factory=list)
+    new_leak_alerts: int = 0
+    has_regressions: bool = False
+
+
+@dataclass
+class ScheduleConfig(SerializableModel):
+    """Persistent lightweight background monitoring configuration (systemd --user timer)."""
+
+    enabled: bool = False
+    cadence: str = "daily"  # hourly | daily | weekly | custom OnCalendar
+    notify_desktop: bool = True
+    notify_only_regressions: bool = True
+    include_containers: bool = True
+    include_hygiene: bool = True
+    include_network: bool = True
+    include_cve: bool = True
+    last_run_at: str | None = None
+    last_status: str = ""
+    last_report_id: str | None = None
+
+
+@dataclass
 class AuditOptions(SerializableModel):
     include_packages: bool = True
     include_cve_lookup: bool = True
     include_hardening: bool = True
+    include_containers: bool = True
+    include_hygiene: bool = True
     include_network: bool = True
     network_capture_seconds: int = 0
     ask_ai: bool = True
@@ -488,6 +529,7 @@ class AuditReport(SerializableModel):
     findings: list[Finding] = field(default_factory=list)
     vulnerabilities: list[PackageVulnerability] = field(default_factory=list)
     network: NetworkAuditResult | None = None
+    diff: AuditDiff | None = None
     ai_summary: AISummary | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
 

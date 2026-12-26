@@ -4,6 +4,22 @@ All notable changes to **Sentinux** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.2.0] - 2026-12-26
+
+### Added
+- **Docker / Podman & Desktop Sandbox Auditing** (`collectors/containers.py`):
+  - Detects the classic **Docker UFW/firewall bypass** (`0.0.0.0` host port bindings bypassing UFW rules), `--privileged` containers, mounted `docker.sock`/`podman.sock`, dangerous kernel capabilities (`SYS_ADMIN`, `NET_ADMIN`, `SYS_PTRACE`), shared host namespaces, root containers, and `docker` group members.
+  - Audits **Flatpak** (`--filesystem=host`, `devices=all`, `system-bus`) and **Snap** (`classic` confinement) sandboxes across Ubuntu, Debian, and Fedora.
+- **Workstation & Developer Hygiene + Persistence Auditing** (`collectors/hygiene.py`, 100% local, zero secret values stored):
+  - Flags SSH private keys without a passphrase, overly permissive key modes, and weak legacy algorithms (DSA / RSA < 2048).
+  - Audits permissions on sensitive credential files (`.aws/credentials`, `.kube/config`, `.netrc`, `.npmrc`, `.pypirc`, `.pgpass`, `.docker/config.json`, `.git-credentials`, `.env`) and counts potential secret leaks in shell history without recording any secret values.
+  - Checks `/etc/ld.so.preload`, suspicious persistence in `cron`/`autostart`/`systemd --user`, processes running from deleted binaries in `/tmp`/`/dev/shm`/`/home`, and dangerous GTFOBin SUID binaries.
+- **Automatic Baseline Diff (`diff_engine.py`, `sentinux diff`)**:
+  - Automatically compares every new audit with the previous report for the same target — tracking score delta, new findings, resolved findings, severity escalations, newly exposed ports, and newly detected CVEs (surfaced on the GTK 4 Dashboard, the new *Monitoring & Diff* view, CLI `sentinux diff`, and Markdown exports).
+- **Lightweight Scheduled Monitoring & Native Desktop Notifications (`scheduler.py`, `sentinux schedule`, `sentinux watch-run`)**:
+  - Cross-distro **`systemd --user` timers** (`hourly`, `daily`, `weekly`, or custom `OnCalendar`) with zero always-on daemon and zero root required, working uniformly on Ubuntu, Debian, and Fedora.
+  - Native freedesktop desktop notifications via `notify-send` (`libnotify`) with automatic `gdbus` (`org.freedesktop.Notifications`) fallback, configurable to alert only on security regressions, plus 1-click *Test notification* and *Run background check now* in the GTK 4 GUI.
+
 ## [1.1.1] - 2026-12-26
 
 ### Changed
