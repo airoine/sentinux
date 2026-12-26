@@ -21,6 +21,8 @@ from sentinux.models import AuditReport, ScheduleConfig
 UNIT_BASE = "sentinux-watch"
 SERVICE_NAME = f"{UNIT_BASE}.service"
 TIMER_NAME = f"{UNIT_BASE}.timer"
+TRAY_SERVICE_NAME = "sentinux-tray.service"
+TRAY_AUTOSTART_NAME = "sentinux-tray.desktop"
 
 CADENCE_MAP: dict[str, str] = {
     "hourly": "hourly",
@@ -37,6 +39,12 @@ def get_systemd_user_dir() -> Path:
     xdg_cfg = os.getenv("XDG_CONFIG_HOME")
     base = Path(xdg_cfg) if xdg_cfg else Path.home() / ".config"
     return base / "systemd" / "user"
+
+
+def get_autostart_dir() -> Path:
+    xdg_cfg = os.getenv("XDG_CONFIG_HOME")
+    base = Path(xdg_cfg) if xdg_cfg else Path.home() / ".config"
+    return base / "autostart"
 
 
 def load_schedule_config() -> ScheduleConfig:
@@ -99,6 +107,111 @@ def build_systemd_units(cadence: str = "daily", *, exec_cmd: str | None = None) 
     return service_text, timer_text
 
 
+def build_tray_systemd_unit(*, exec_cmd: str | None = None) -> str:
+    """Build systemd --user service for the lightweight top-bar tray icon."""
+    cmd = exec_cmd or resolve_sentinux_exec()
+    data_dir_env = os.getenv("SENTINUX_DATA_DIR")
+    env_line = f'Environment="SENTINUX_DATA_DIR={data_dir_env}"\n' if data_dir_env else ""
+    return (
+        "[Unit]\n"
+        "Description=Sentinux top-bar system tray indicator (StatusNotifierItem)\n"
+        "After=graphical-session.target\n"
+        "PartOf=graphical-session.target\n\n"
+        "[Service]\n"
+        "Type=simple\n"
+        "Restart=on-failure\n"
+        "RestartSec=5\n"
+        f"{env_line}"
+        f"ExecStart={cmd} tray\n\n"
+        "[Install]\n"
+        "WantedBy=graphical-session.target\n"
+    )
+
+
+def build_tray_autostart_desktop(*, exec_cmd: str | None = None) -> str:
+    """Build XDG autostart entry so the tray icon starts on Ubuntu, Debian, Fedora (GNOME/KDE/XFCE)."""
+    cmd = exec_cmd or resolve_sentinux_exec()
+    return (
+        "[Desktop Entry]\n"
+        "Type=Application\n"
+        "Version=1.0\n"
+        "Name=Sentinux Security Tray\n"
+        "Comment=Top-bar security status and scheduled audit shortcuts\n"
+        f"Exec={cmd} tray\n"
+        "Icon=sentinux\n"
+        "Terminal=false\n"
+        "Categories=System;Security;\n"
+        "X-GNOME-Autostart-enabled=true\n"
+        "StartupNotify=false\n"
+    )
+
+
+def enable_tray_icon() -> tuple[bool, str]:
+    """Install autostart + systemd --user unit and start the top-bar tray icon immediately."""
+    unit_dir = get_systemd_user_dir()
+    unit_dir.mkdir(parents=True, exist_ok=True)
+    (unit_dir / TRAY_SERVICE_NAME).write_text(build_tray_systemd_unit(), encoding="utf-8")
+
+    auto_dir = get_autostart_dir()
+    auto_dir.mkdir(parents=True, exist_ok=True)
+    (auto_dir / TRAY_AUTOSTART_NAME).write_text(build_tray_autostart_desktop(), encoding="utf-8")
+
+    has_display = bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+    if not has_display:
+        return True, "Icône de barre configurée pour la prochaine session graphique."
+
+    ok_reload, _ = _run_systemctl_user("daemon-reload")
+    if ok_reload:
+        # Import display/wayland env into systemd --user so the tray connects to the active session bus
+        _run_systemctl_user("import-environment", "DISPLAY", "WAYLAND_DISPLAY", "XDG_CURRENT_DESKTOP")
+        ok_en, msg_en = _run_systemctl_user("enable", "--now", TRAY_SERVICE_NAME)
+        if ok_en:
+            return True, "Icône de barre des tâches activée (sentinux-tray.service)."
+        # Fallback: start directly in background if graphical-session.target isn't bound
+        _ = msg_en
+
+    try:
+        from sentinux.tray import is_tray_running
+
+        if not is_tray_running():
+            cmd_parts = resolve_sentinux_exec().split() + ["tray"]
+            subprocess.Popen(
+                cmd_parts,
+                env=_desktop_env(),
+                start_new_session=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        return True, "Icône de barre des tâches démarrée."
+    except Exception as exc:
+        return False, f"Impossible de démarrer l'icône de barre des tâches : {exc}"
+
+
+def disable_tray_icon() -> tuple[bool, str]:
+    """Stop the top-bar tray icon and remove its systemd --user service and XDG autostart file."""
+    _run_systemctl_user("disable", "--now", TRAY_SERVICE_NAME)
+    unit_path = get_systemd_user_dir() / TRAY_SERVICE_NAME
+    if unit_path.exists():
+        try:
+            unit_path.unlink()
+        except OSError:
+            pass
+    auto_path = get_autostart_dir() / TRAY_AUTOSTART_NAME
+    if auto_path.exists():
+        try:
+            auto_path.unlink()
+        except OSError:
+            pass
+    _run_systemctl_user("daemon-reload")
+    # Also terminate any tray process started outside systemd
+    if shutil.which("pkill"):
+        try:
+            subprocess.run(["pkill", "-f", "sentinux.* tray$"], capture_output=True, timeout=3)
+        except Exception:
+            pass
+    return True, "Icône de barre des tâches désactivée."
+
+
 def _run_systemctl_user(*args: str) -> tuple[bool, str]:
     if not shutil.which("systemctl"):
         return False, "systemctl introuvable sur ce système."
@@ -137,11 +250,18 @@ def enable_schedule(cfg: ScheduleConfig) -> tuple[bool, str]:
     if not ok_en:
         return False, f"Échec activation du timer systemd --user : {msg_en}"
 
-    return True, f"Surveillance planifiée activée ({cfg.cadence}) via systemd --user ({TIMER_NAME})."
+    tray_note = ""
+    if cfg.tray_icon:
+        _tok, tmsg = enable_tray_icon()
+        tray_note = f" {tmsg}"
+    else:
+        disable_tray_icon()
+
+    return True, f"Surveillance planifiée activée ({cfg.cadence}) via systemd --user ({TIMER_NAME}).{tray_note}"
 
 
 def disable_schedule() -> tuple[bool, str]:
-    """Stop and disable sentinux-watch.timer and mark schedule disabled."""
+    """Stop and disable sentinux-watch.timer, tray icon, and mark schedule disabled."""
     cfg = load_schedule_config()
     cfg.enabled = False
     save_schedule_config(cfg)
@@ -155,10 +275,11 @@ def disable_schedule() -> tuple[bool, str]:
                 p.unlink()
             except OSError:
                 pass
+    disable_tray_icon()
     _run_systemctl_user("daemon-reload")
     if not ok_dis and "does not exist" not in msg_dis.lower() and "not loaded" not in msg_dis.lower():
         return True, f"Planification désactivée localement (note systemd : {msg_dis})."
-    return True, "Surveillance planifiée désactivée."
+    return True, "Surveillance planifiée et icône de barre désactivées."
 
 
 def get_schedule_status() -> dict[str, str | bool | None]:
@@ -179,6 +300,10 @@ def get_schedule_status() -> dict[str, str | bool | None]:
             if ok_list and out_list.strip() and out_list.strip() != "n/a":
                 next_trigger = out_list.strip()
 
+    from sentinux.tray import detect_tray_environment
+
+    tray_env = detect_tray_environment()
+
     return {
         "enabled": cfg.enabled,
         "systemd_active": systemd_active,
@@ -186,6 +311,10 @@ def get_schedule_status() -> dict[str, str | bool | None]:
         "cadence": cfg.cadence,
         "notify_desktop": cfg.notify_desktop,
         "notify_only_regressions": cfg.notify_only_regressions,
+        "tray_icon": cfg.tray_icon,
+        "tray_running": bool(tray_env["tray_running"]),
+        "tray_watcher_active": bool(tray_env["watcher_active"]),
+        "tray_hint": str(tray_env["hint"]),
         "next_trigger": next_trigger,
         "last_run_at": cfg.last_run_at,
         "last_status": cfg.last_status,

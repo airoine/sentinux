@@ -43,6 +43,16 @@ if __name__ == "__main__":
 EOF
 chmod 0755 "${STAGE_DIR}/usr/bin/sentinux-gui"
 
+cat > "${STAGE_DIR}/usr/bin/sentinux-tray" <<'EOF'
+#!/usr/bin/python3
+import sys
+from sentinux.tray import run_tray_app
+
+if __name__ == "__main__":
+    sys.exit(run_tray_app())
+EOF
+chmod 0755 "${STAGE_DIR}/usr/bin/sentinux-tray"
+
 # Lanceur bureau GNOME/KDE/XFCE + icône SVG
 install -m 0644 "${ROOT_DIR}/packaging/assets/sentinux.desktop" "${STAGE_DIR}/usr/share/applications/sentinux.desktop"
 install -m 0644 "${ROOT_DIR}/packaging/assets/sentinux.svg" "${STAGE_DIR}/usr/share/icons/hicolor/scalable/apps/sentinux.svg"

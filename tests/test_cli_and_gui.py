@@ -50,6 +50,7 @@ def test_cli_version_and_help():
         "diff",
         "schedule",
         "watch-run",
+        "tray",
         "lang",
         "gui",
     ):
@@ -124,6 +125,16 @@ def test_cli_audit_and_subcommands_expose_full_gui_options():
 
     watch_help = _plain(runner.invoke(cli_app, ["watch-run", "--help"], env=wide).stdout)
     assert "--deep" in watch_help
+
+    tray_help = _plain(runner.invoke(cli_app, ["tray", "--help"], env=wide).stdout)
+    for flag in ("--status", "--enable", "--stop"):
+        assert flag in tray_help, f"Missing {flag} in tray --help"
+
+    sched_en_help = _plain(runner.invoke(cli_app, ["schedule", "enable", "--help"], env=wide).stdout)
+    assert "--tray" in sched_en_help and "--no-tray" in sched_en_help
+
+    gui_help = _plain(runner.invoke(cli_app, ["gui", "--help"], env=wide).stdout)
+    assert "--page" in gui_help
 
 
 def test_gui_reports_clear_message_on_headless_server(monkeypatch):

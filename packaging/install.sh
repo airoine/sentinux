@@ -29,6 +29,7 @@ if [ "$UNINSTALL" -eq 1 ]; then
   rm -rf "${INSTALL_DIR}" \
     /usr/local/bin/sentinux \
     /usr/local/bin/sentinux-gui \
+    /usr/local/bin/sentinux-tray \
     /usr/share/applications/sentinux.desktop \
     /usr/share/icons/hicolor/scalable/apps/sentinux.svg
   command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database /usr/share/applications || true
@@ -54,6 +55,7 @@ python3 -m venv --system-site-packages "${INSTALL_DIR}/.venv"
 
 ln -sf "${INSTALL_DIR}/.venv/bin/sentinux" /usr/local/bin/sentinux
 ln -sf "${INSTALL_DIR}/.venv/bin/sentinux-gui" /usr/local/bin/sentinux-gui
+ln -sf "${INSTALL_DIR}/.venv/bin/sentinux-tray" /usr/local/bin/sentinux-tray
 
 if [ "$CLI_ONLY" -eq 0 ]; then
   install -Dm0644 "${ROOT_DIR}/packaging/assets/sentinux.desktop" /usr/share/applications/sentinux.desktop

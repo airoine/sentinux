@@ -492,6 +492,7 @@ class ScheduleConfig(SerializableModel):
     cadence: str = "daily"  # hourly | daily | weekly | custom OnCalendar
     notify_desktop: bool = True
     notify_only_regressions: bool = True
+    tray_icon: bool = True
     include_containers: bool = True
     include_hygiene: bool = True
     include_network: bool = True

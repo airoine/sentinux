@@ -78,8 +78,9 @@ from sentinux.scheduler import (
 from sentinux.script_generator import generate_remediation_script, list_generated_scripts
 from sentinux.secrets_vault import delete_api_key, has_api_key, store_api_key
 
+gi.require_version("Gio", "2.0")
 gi.require_version("Gtk", "4.0")
-from gi.repository import Gdk, GLib, Gtk  # noqa: E402
+from gi.repository import Gdk, Gio, GLib, Gtk  # noqa: E402
 
 PROVIDER_KEYS: list[tuple[AIProviderType, str]] = [
     (AIProviderType.OLLAMA, "prov_ollama"),
@@ -1339,8 +1340,10 @@ class SentinuxWindow(Gtk.ApplicationWindow):
         top_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
         lbl_t = make_label(t("mon_sched_card_title"), css_classes=["card-title"])
         lbl_t.set_hexpand(True)
+        self.pill_tray_status = make_pill(t("mon_tray_inactive"), "info")
         self.pill_sched_status = make_pill(t("mon_status_inactive"), "info")
         top_row.append(lbl_t)
+        top_row.append(self.pill_tray_status)
         top_row.append(self.pill_sched_status)
         sched_card.append(top_row)
         sched_card.append(make_label(t("mon_sched_desc"), css_classes=["dim-text"]))
@@ -1354,8 +1357,13 @@ class SentinuxWindow(Gtk.ApplicationWindow):
 
         self.chk_sched_notify = make_check_button(t("mon_chk_notify"), active=True)
         self.chk_sched_only_reg = make_check_button(t("mon_chk_only_reg"), active=True)
+        self.chk_sched_tray = make_check_button(t("mon_chk_tray"), active=True)
         sched_card.append(self.chk_sched_notify)
         sched_card.append(self.chk_sched_only_reg)
+        sched_card.append(self.chk_sched_tray)
+
+        self.lbl_tray_hint = make_label("", css_classes=["dim-text"])
+        sched_card.append(self.lbl_tray_hint)
 
         btns_flow = Gtk.FlowBox()
         btns_flow.set_selection_mode(Gtk.SelectionMode.NONE)
@@ -1411,6 +1419,18 @@ class SentinuxWindow(Gtk.ApplicationWindow):
         self.dd_cadence.set_selected(cad_idx)
         self.chk_sched_notify.set_active(bool(st.get("notify_desktop", True)))
         self.chk_sched_only_reg.set_active(bool(st.get("notify_only_regressions", True)))
+        self.chk_sched_tray.set_active(bool(st.get("tray_icon", True)))
+
+        for cls in ("pill-known", "pill-info", "pill-medium"):
+            self.pill_tray_status.remove_css_class(cls)
+        if st.get("tray_running"):
+            self.pill_tray_status.set_text(t("mon_tray_active"))
+            self.pill_tray_status.add_css_class("pill-known")
+        else:
+            self.pill_tray_status.set_text(t("mon_tray_inactive"))
+            self.pill_tray_status.add_css_class("pill-info")
+
+        self.lbl_tray_hint.set_text(str(st.get("tray_hint") or ""))
 
         meta_parts: list[str] = []
         if st.get("next_trigger"):
@@ -1475,6 +1495,7 @@ class SentinuxWindow(Gtk.ApplicationWindow):
         cfg.cadence = cadence
         cfg.notify_desktop = self.chk_sched_notify.get_active()
         cfg.notify_only_regressions = self.chk_sched_only_reg.get_active()
+        cfg.tray_icon = self.chk_sched_tray.get_active()
         ok, msg = enable_schedule(cfg)
         self._refresh_monitoring_view()
         self.lbl_sched_meta.set_text(msg)
@@ -2826,17 +2847,68 @@ class SentinuxWindow(Gtk.ApplicationWindow):
         return False
 
 
-class SentinuxApplication(Gtk.Application):
-    def __init__(self) -> None:
-        super().__init__(application_id="io.github.sentinux.Desktop")
+_VALID_GUI_PAGES = {
+    "dashboard",
+    "hardware",
+    "scan",
+    "findings",
+    "network",
+    "cves",
+    "log",
+    "known",
+    "monitoring",
+    "privacy",
+}
 
-    def do_activate(self) -> None:
+
+class SentinuxApplication(Gtk.Application):
+    def __init__(self, initial_page: str | None = None) -> None:
+        super().__init__(
+            application_id="io.github.sentinux.Desktop",
+            flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE,
+        )
+        self._pending_page: str | None = initial_page if initial_page in _VALID_GUI_PAGES else None
+
+    def _open_window(self, page: str | None = None) -> None:
         win = self.props.active_window
+        created = False
         if not win:
             win = SentinuxWindow(self)
+            created = True
+        elif isinstance(win, SentinuxWindow):
+            saved = list_saved_reports()
+            if saved and (win.current_report is None or win.current_report.report_id != saved[0].report_id):
+                win.render_report(saved[0])
+        if isinstance(win, SentinuxWindow) and page in _VALID_GUI_PAGES:
+            win._navigate(page)
+        elif not created and isinstance(win, SentinuxWindow):
+            win._refresh_monitoring_view()
         win.present()
 
+    def do_activate(self) -> None:
+        self._open_window(self._pending_page)
+        self._pending_page = None
 
-def run_gtk_app() -> int:
-    app = SentinuxApplication()
-    return app.run(None)
+    def do_command_line(self, command_line) -> int:
+        args = command_line.get_arguments()
+        target_page = self._pending_page
+        for idx, arg in enumerate(args):
+            if arg == "--page" and idx + 1 < len(args):
+                cand = args[idx + 1].strip().lower()
+                if cand in _VALID_GUI_PAGES:
+                    target_page = cand
+            elif arg.startswith("--page="):
+                cand = arg.split("=", 1)[1].strip().lower()
+                if cand in _VALID_GUI_PAGES:
+                    target_page = cand
+        self._open_window(target_page)
+        self._pending_page = None
+        return 0
+
+
+def run_gtk_app(initial_page: str | None = None) -> int:
+    app = SentinuxApplication(initial_page=initial_page)
+    argv = ["sentinux-gui"]
+    if initial_page and initial_page in _VALID_GUI_PAGES:
+        argv.extend(["--page", initial_page])
+    return app.run(argv)

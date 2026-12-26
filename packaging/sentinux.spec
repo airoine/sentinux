@@ -1,5 +1,5 @@
 Name:           sentinux
-Version:        1.3.0
+Version:        1.4.0
 Release:        1%{?dist}
 Summary:        AI-assisted Linux security auditor & network leak analyzer (CLI + GTK4)
 
@@ -59,6 +59,16 @@ if __name__ == "__main__":
 EOF
 chmod 0755 %{buildroot}%{_bindir}/sentinux-gui
 
+cat > %{buildroot}%{_bindir}/sentinux-tray <<'EOF'
+#!/usr/bin/python3
+import sys
+from sentinux.tray import run_tray_app
+
+if __name__ == "__main__":
+    sys.exit(run_tray_app())
+EOF
+chmod 0755 %{buildroot}%{_bindir}/sentinux-tray
+
 install -Dm0644 packaging/assets/sentinux.desktop %{buildroot}%{_datadir}/applications/sentinux.desktop
 install -Dm0644 packaging/assets/sentinux.svg %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/sentinux.svg
 
@@ -71,10 +81,17 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/sentinux.desktop
 %{python3_sitelib}/sentinux
 %{_bindir}/sentinux
 %{_bindir}/sentinux-gui
+%{_bindir}/sentinux-tray
 %{_datadir}/applications/sentinux.desktop
 %{_datadir}/icons/hicolor/scalable/apps/sentinux.svg
 
 %changelog
+* Sat Dec 26 2026 Sentinux Contributors - 1.4.0-1
+- Add native top-bar system tray indicator (`sentinux-tray` / `sentinux tray`) using pure Gio/GLib D-Bus StatusNotifierItem (`org.kde.StatusNotifierItem` + `com.canonical.dbusmenu`) with zero GTK 3 or AppIndicator3 dependency
+- Automatically enable/disable the tray indicator (`sentinux-tray.service` + XDG autostart) with scheduled monitoring (`--tray` / `--no-tray` and GTK 4 Monitoring view toggle)
+- Tray menu displays latest security score/grade, last report summary, next scheduled audit time, and quick shortcuts (Open latest report, Run quick audit, Run Deep Scan, Open Monitoring, Open Command Log, Refresh, Hide)
+- Add `--page` deep-link support to `sentinux gui` / `sentinux-gui` with live single-instance window navigation
+
 * Sat Dec 26 2026 Sentinux Contributors - 1.3.0-1
 - Add transparent Command Execution Audit Log (`RecordingExecutor`, `sentinux log`, `--show-commands`, `show --commands`, dedicated GTK 4 Command Log view, and Markdown export table) with zero password/secret logging and multilingual denied-permission detection
 - Add optional Deep Scan mode (`--deep` / `--deep-scan` and GTK 4 toggle): 100% installed package OSV.dev CVE lookup in paginated batches, `dpkg --verify` / `rpm -Va` system binary integrity check, CPU hardware vulnerability mitigations, `fwupdmgr` firmware updates, world-writable system files, `fs.suid_dumpable`, `auditd` status, and extended SUID/SGID/secret/persistence inspection

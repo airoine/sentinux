@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "sentinux"
-version = "1.3.0"
+version = "1.4.0"
 description = "Auditeur et assistant de sécurité Linux (Ubuntu, Debian, Fedora) — CLI serveur & application bureau GTK4 avec IA locale ou API et bouclier anti-fuite."
 readme = "README.md"
 license = { file = "LICENSE" }
@@ -63,6 +63,7 @@ Changelog = "https://github.com/airoine/sentinux/blob/main/CHANGELOG.md"
 [project.scripts]
 sentinux = "sentinux.cli:app"
 sentinux-gui = "sentinux.gui:launch_gui"
+sentinux-tray = "sentinux.tray:run_tray_app"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/sentinux"]

@@ -66,7 +66,9 @@ from sentinux.models import (
 )
 from sentinux.scheduler import (
     disable_schedule,
+    disable_tray_icon,
     enable_schedule,
+    enable_tray_icon,
     get_schedule_status,
     load_schedule_config,
     run_scheduled_watch_audit,
@@ -1540,13 +1542,20 @@ def schedule_status_cmd() -> None:
     active_txt = "[bold green]ACTIF (systemd --user)[/bold green]" if st["systemd_active"] else (
         "[yellow]Configuré (timer inactif)[/yellow]" if st["enabled"] else "[dim]Désactivé[/dim]"
     )
+    tray_txt = (
+        "[bold green]ACTIVE (barre supérieure)[/bold green]"
+        if st.get("tray_running")
+        else ("[yellow]Configurée (en attente)[/yellow]" if st.get("tray_icon") and st.get("enabled") else "[dim]Désactivée[/dim]")
+    )
     lines = [
-        f"[bold]État :[/bold] {active_txt}",
+        f"[bold]État :[/bold] {active_txt}   |   [bold]Icône barre :[/bold] {tray_txt}",
         f"[bold]Fréquence :[/bold] {st['cadence']}   |   [bold]Prochaine exécution :[/bold] {st['next_trigger'] or '-'}",
         f"[bold]Notifications bureau :[/bold] {'Activées' if st['notify_desktop'] else 'Désactivées'} "
         f"({'régressions uniquement' if st['notify_only_regressions'] else 'toujours notifier'})",
         f"[bold]Dernière exécution :[/bold] {str(st['last_run_at'] or '-')[:19]}   |   [bold]Rapport :[/bold] {st['last_report_id'] or '-'}",
     ]
+    if st.get("tray_hint"):
+        lines.append(f"[dim]{st['tray_hint']}[/dim]")
     if st["last_status"]:
         lines.append(f"[bold]Dernier résultat :[/bold] {st['last_status']}")
     console.print(Panel("\n".join(lines), title="Surveillance Planifiée Sentinux", border_style="cyan"))
@@ -1557,12 +1566,14 @@ def schedule_enable_cmd(
     cadence: str = typer.Option("daily", "--cadence", "-c", help="Fréquence : hourly, daily, weekly ou expression OnCalendar systemd."),
     notify: bool = typer.Option(True, "--notify/--no-notify", help="Activer les notifications natives sur le bureau (Ubuntu/Debian/Fedora)."),
     only_regressions: bool = typer.Option(True, "--only-regressions/--always-notify", help="Notifier uniquement en cas de régression (recommandé)."),
+    tray: bool = typer.Option(True, "--tray/--no-tray", help="Afficher l'icône de suivi dans la barre supérieure du bureau (StatusNotifierItem)."),
 ) -> None:
-    """Active la surveillance planifiée légère via un timer systemd --user (Ubuntu/Debian/Fedora)."""
+    """Active la surveillance planifiée légère via un timer systemd --user et l'icône de barre supérieure."""
     cfg: ScheduleConfig = load_schedule_config()
     cfg.cadence = cadence
     cfg.notify_desktop = notify
     cfg.notify_only_regressions = only_regressions
+    cfg.tray_icon = tray
     ok, msg = enable_schedule(cfg)
     console.print(f"[{'green' if ok else 'yellow'}]{msg}[/{'green' if ok else 'yellow'}]")
     if not ok:
@@ -1590,11 +1601,57 @@ def schedule_test_notify_cmd() -> None:
 
 
 @app.command()
-def gui() -> None:
+def tray(
+    status: bool = typer.Option(False, "--status", help="Afficher l'état de l'icône de barre et la compatibilité du bureau."),
+    enable: bool = typer.Option(False, "--enable", help="Activer et démarrer l'icône en arrière-plan (autostart + systemd --user)."),
+    stop: bool = typer.Option(False, "--stop", help="Arrêter et désactiver l'icône de barre supérieure."),
+) -> None:
+    """Lance ou gère l'icône Sentinux dans la barre supérieure (Ubuntu, KDE, XFCE, Fedora/Debian GNOME + AppIndicator)."""
+    from sentinux.tray import detect_tray_environment, run_tray_app
+
+    if status:
+        env = detect_tray_environment()
+        console.print(
+            Panel(
+                f"[bold]Environnement bureau :[/bold] {env['desktop']}\n"
+                f"[bold]Hôte StatusNotifierWatcher :[/bold] {'[green]Détecté[/green]' if env['watcher_active'] else '[yellow]Non détecté[/yellow]'}\n"
+                f"[bold]Icône Sentinux active :[/bold] {'[bold green]OUI[/bold green]' if env['tray_running'] else '[dim]Non[/dim]'}\n"
+                f"[dim]{env['hint']}[/dim]",
+                title="Icône barre supérieure Sentinux (StatusNotifierItem)",
+                border_style="cyan",
+            )
+        )
+        return
+
+    if enable:
+        ok, msg = enable_tray_icon()
+        console.print(f"[{'green' if ok else 'yellow'}]{msg}[/{'green' if ok else 'yellow'}]")
+        if not ok:
+            raise typer.Exit(code=1)
+        return
+
+    if stop:
+        ok, msg = disable_tray_icon()
+        console.print(f"[{'green' if ok else 'yellow'}]{msg}[/{'green' if ok else 'yellow'}]")
+        return
+
+    code = run_tray_app()
+    if code != 0:
+        raise typer.Exit(code=code)
+
+
+@app.command()
+def gui(
+    page: Optional[str] = typer.Option(
+        None,
+        "--page",
+        help="Ouvrir directement un onglet précis (dashboard, hardware, scan, findings, network, cves, log, known, monitoring, privacy).",
+    ),
+) -> None:
     """Lance l'application bureau native Linux (GTK 4 — Ubuntu, Debian, Fedora)."""
     from sentinux.gui import launch_gui
 
-    code = launch_gui()
+    code = launch_gui(initial_page=page)
     if code != 0:
         raise typer.Exit(code=code)
 

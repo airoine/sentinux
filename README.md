@@ -69,9 +69,10 @@ Full guides and visual walkthroughs are available in the **[Sentinux GitHub Wiki
   - Detects the classic **Docker UFW/firewall bypass** (`0.0.0.0` host port bindings bypassing UFW rules), `--privileged` containers, mounted `docker.sock`/`podman.sock`, dangerous capabilities, shared host namespaces, root containers, `docker` group members, overly broad **Flatpak** permissions (`--filesystem=host`), and **Snap** `classic` confinement.
 - **Workstation & Dev Hygiene + Persistence Auditing (100% Local, Zero Secret Storage)**:
   - Flags SSH private keys without a passphrase, bad key permissions, weak algorithms, overly permissive credential/dotenv files (`.aws/credentials`, `.kube/config`, `.netrc`, `.git-credentials`, `.env`), shell history secret leaks (counts & categories only — never stores secret text), `/etc/ld.so.preload`, suspicious `cron`/`autostart`/`systemd --user` persistence, processes running from deleted binaries, and dangerous SUID binaries.
-- **Automatic Baseline Diff & Lightweight Scheduled Monitoring (`systemd --user` + Desktop Notifications)**:
+- **Automatic Baseline Diff, Lightweight Scheduled Monitoring & Top-Bar System Tray Icon (`systemd --user` + StatusNotifierItem)**:
   - Automatically compares every audit with the previous report for the same target (score delta, new/resolved findings, escalations, newly exposed ports, new CVEs).
   - Optional lightweight **`systemd --user` timer** (`hourly`, `daily`, `weekly`) with native Linux desktop notifications (`notify-send` / D-Bus fallback) alerting only on security regressions across **Ubuntu, Debian, and Fedora**.
+  - **Native Top-Bar Tray Indicator (`sentinux-tray` / `sentinux tray`)**: automatically appears in the desktop top bar when scheduling is enabled (zero GTK 3 / AppIndicator3 dependency — built directly on Gio D-Bus `StatusNotifierItem`). Shows the latest security score/grade, last report summary, next scheduled audit time, and 1-click shortcuts (*Open latest report*, *Run quick audit*, *Run Deep Scan*, *Open Monitoring*, *Open Command Log*). Works out-of-the-box on **Ubuntu (GNOME), KDE Plasma, XFCE, Cinnamon, MATE, LXQt, and Waybar**, and on vanilla **Fedora / Debian GNOME** with the standard `gnome-shell-extension-appindicator` extension.
 - **Inbound & Outbound Network Analysis + Cleartext Leak Detection**:
   - Lists exposed vs. localhost-only listening ports, active connections mapped to process/PID and `/proc/<pid>/exe`, active DNS servers and observed DNS queries, and timed `tcpdump` capture (with automatic socket-polling fallback) scanning unencrypted traffic for leaked credentials, API keys, private keys, and Luhn credit card numbers (samples automatically redacted).
 - **Complete PC & Server Hardware Inventory**:
@@ -123,16 +124,16 @@ Grab the latest `.deb` or `.rpm` from **[GitHub Releases](https://github.com/air
 
 ```bash
 # Ubuntu / Debian Desktop (CLI + GTK 4 desktop app + menu icon)
-sudo apt install ./sentinux_1.3.0_all.deb
+sudo apt install ./sentinux_1.4.0_all.deb
 
 # Ubuntu / Debian Headless Server (CLI only, no GTK dependencies)
-sudo apt install --no-install-recommends ./sentinux_1.3.0_all.deb
+sudo apt install --no-install-recommends ./sentinux_1.4.0_all.deb
 
 # Fedora Workstation (CLI + GTK 4 desktop app + menu icon)
-sudo dnf install ./sentinux-1.3.0-1.*.noarch.rpm
+sudo dnf install ./sentinux-1.4.0-1.*.noarch.rpm
 
 # Fedora Server (CLI only)
-sudo dnf install --setopt=install_weak_deps=False ./sentinux-1.3.0-1.*.noarch.rpm
+sudo dnf install --setopt=install_weak_deps=False ./sentinux-1.4.0-1.*.noarch.rpm
 ```
 
 ### Option 2 — Build Locally from Source
@@ -143,12 +144,12 @@ cd sentinux
 
 # Debian / Ubuntu .deb
 ./packaging/build-deb.sh
-sudo apt install ./dist/sentinux_1.3.0_all.deb
+sudo apt install ./dist/sentinux_1.4.0_all.deb
 
 # Fedora .rpm
 sudo dnf install rpm-build desktop-file-utils python3-devel
 ./packaging/build-rpm.sh
-sudo dnf install ./dist/sentinux-1.3.0-1.*.noarch.rpm
+sudo dnf install ./dist/sentinux-1.4.0-1.*.noarch.rpm
 ```
 
 ### Option 3 — Universal Installer Script
@@ -219,10 +220,11 @@ sentinux network --duration 15 --sudo
 # Compare latest audit against previous baseline (Diff)
 sentinux diff
 
-# Activate lightweight scheduled monitoring (systemd --user) & desktop notifications
-sentinux schedule enable --cadence daily --notify --only-regressions
+# Activate lightweight scheduled monitoring (systemd --user), desktop alerts & top-bar tray icon
+sentinux schedule enable --cadence daily --notify --only-regressions --tray
 sentinux schedule status
 sentinux schedule test-notify
+sentinux tray --status
 sentinux watch-run
 
 # Known findings triage & audit trail

@@ -4,6 +4,16 @@ All notable changes to **Sentinux** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.4.0] - 2026-12-26
+
+### Added
+- **Native Top-Bar System Tray Indicator (`tray.py`, `sentinux-tray`, `sentinux tray`)**:
+  - Implemented directly over **Gio / GLib D-Bus (`org.kde.StatusNotifierItem` + `com.canonical.dbusmenu`)** with **zero GTK 3 or `libayatana-appindicator` dependency** — works out-of-the-box on Ubuntu (GNOME AppIndicators), KDE Plasma, XFCE, Cinnamon, MATE, LXQt, and Waybar/Sway/Hyprland, and on vanilla Fedora/Debian GNOME when `gnome-shell-extension-appindicator` is enabled.
+  - Displays the latest security score/grade (with regression alert status), last report timestamp & critical/high count, next scheduled audit trigger time, and 1-click shortcuts: **Open latest report**, **Run quick audit now**, **Run Deep Scan now**, **Open Monitoring & Schedule**, **Open Command Log**, **Refresh status**, and **Hide top-bar icon**.
+  - Automatically enabled/stopped alongside scheduled monitoring (`sentinux-tray.service` + `~/.config/autostart/sentinux-tray.desktop`), configurable via `sentinux schedule enable --tray / --no-tray`, `sentinux tray --status|--enable|--stop`, and the new checkbox & live compatibility banner in the GTK 4 *Monitoring & Diff* view.
+- **Direct GTK 4 Page Deep-Linking (`sentinux gui --page <view>`)**:
+  - Clicking tray shortcuts opens or focuses the single-instance GTK 4 window directly on the target view (`dashboard`, `monitoring`, `log`, etc.) and automatically loads any newly saved report.
+
 ## [1.3.0] - 2026-12-26
 
 ### Added

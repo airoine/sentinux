@@ -51,8 +51,8 @@ def check_gui_available() -> tuple[bool, str]:
         )
 
 
-def launch_gui() -> int:
-    """Start the native GTK 4 Sentinux desktop application."""
+def launch_gui(initial_page: str | None = None) -> int:
+    """Start the native GTK 4 Sentinux desktop application (optionally jumping to a specific page)."""
     ok, msg = check_gui_available()
     if not ok:
         print(f"[Sentinux GUI] {msg}", file=sys.stderr)
@@ -60,4 +60,4 @@ def launch_gui() -> int:
 
     from sentinux.gui.app import run_gtk_app
 
-    return run_gtk_app()
+    return run_gtk_app(initial_page=initial_page)
