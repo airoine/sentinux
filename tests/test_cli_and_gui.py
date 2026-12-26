@@ -45,6 +45,7 @@ def test_cli_version_and_help():
         "key-set",
         "key-status",
         "key-delete",
+        "model",
         "lang",
         "gui",
     ):
@@ -184,3 +185,26 @@ def test_cli_sysinfo_json():
     assert "hostname" in data
     assert "cpu_cores" in data
     assert "ram_total_gb" in data
+
+
+def test_cli_model_set_show_and_reset():
+    m_empty = runner.invoke(cli_app, ["model"])
+    assert m_empty.exit_code == 0
+    assert "dernier modèle sorti" in m_empty.stdout
+
+    m_set = runner.invoke(cli_app, ["model", "gemini", "gemini-2.5-pro"])
+    assert m_set.exit_code == 0
+    assert "gemini-2.5-pro" in m_set.stdout
+
+    m_show = runner.invoke(cli_app, ["model"])
+    assert m_show.exit_code == 0
+    assert "gemini" in m_show.stdout
+    assert "gemini-2.5-pro" in m_show.stdout
+
+    m_rst = runner.invoke(cli_app, ["model", "gemini", "--reset"])
+    assert m_rst.exit_code == 0
+    assert "réinitialisé" in m_rst.stdout
+
+    m_after = runner.invoke(cli_app, ["model", "gemini"])
+    assert m_after.exit_code == 0
+    assert "auto" in m_after.stdout

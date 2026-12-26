@@ -4,6 +4,16 @@ All notable changes to **Sentinux** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.1.0] - 2026-12-26
+
+### Added
+- **Persistent default AI model & provider across launches**: choosing an AI model in the GTK 4 dropdown/entry or via CLI (`--ai-model` / `sentinux model <provider> <model>`) saves it in `~/.sentinux/ui_prefs.json` (zero secrets stored) so it is automatically restored on next launch.
+- **Automatic latest-released model selection**: `list_available_models()` now sorts models **newest released first** across OpenAI (`created` timestamp + version), Anthropic (`created_at` + version), Google Gemini (dynamic semantic version + release date), Mistral, OpenRouter, Ollama (`modified_at`), and Custom endpoints. When no model is pinned for a provider, Sentinux automatically selects the latest released model (`models[0]`).
+- **One-click reset to auto-latest**: added an **Auto (latest)** button in the GTK 4 UI (EN/FR/ES/DE) and `sentinux model [provider] --reset` in the CLI to clear a pinned model and return to automatic latest-release selection.
+
+### Fixed
+- Fixed GTK 4 left navigation rail width (`hexpand=False`) so the sidebar stays compact (246 px) instead of stretching proportionally on wide displays.
+
 ## [1.0.0] - 2026-12-25
 
 First stable public release of **Sentinux** for **Ubuntu, Debian, and Fedora**.

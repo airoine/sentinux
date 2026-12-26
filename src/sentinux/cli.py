@@ -13,7 +13,12 @@ from rich.table import Table
 
 from sentinux import __version__
 from sentinux.ai.analyzer import preview_ai_payload
-from sentinux.ai.provider import list_available_models, list_ollama_models, test_ai_connection
+from sentinux.ai.provider import (
+    list_available_models,
+    list_ollama_models,
+    resolve_default_or_latest_model,
+    test_ai_connection,
+)
 from sentinux.audit_service import (
     acknowledge_report_finding,
     export_report_markdown,
@@ -24,7 +29,15 @@ from sentinux.audit_service import (
 )
 from sentinux.collectors.hardware import collect_hardware_info
 from sentinux.collectors.network import collect_network_audit
-from sentinux.config import load_default_ai_config
+from sentinux.config import (
+    clear_saved_ai_model_pref,
+    get_saved_ai_model,
+    get_saved_ai_provider,
+    list_saved_ai_models,
+    load_default_ai_config,
+    save_ai_model_pref,
+    save_ai_provider_pref,
+)
 from sentinux.executors import create_executor
 from sentinux.i18n import (
     LANGUAGE_ORDER,
@@ -526,6 +539,41 @@ def version() -> None:
     console.print(f"Sentinux v{__version__}")
 
 
+def _resolve_cli_ai_config(
+    *,
+    ai_provider: Optional[AIProviderType],
+    ai_model: Optional[str],
+    ai_url: Optional[str],
+    ai_key: Optional[str],
+    no_scrub: bool,
+    active_lang: str,
+    ai_auth_header: Optional[str],
+    ai_auth_scheme: Optional[str],
+    strict_cloud: bool,
+) -> AIConfig:
+    """Resolve CLI AI config: persist explicit model choice, or auto-pick latest released model."""
+    cfg = load_default_ai_config(
+        provider=ai_provider,
+        model=ai_model,
+        base_url=ai_url,
+        api_key=ai_key,
+        privacy_scrub=not no_scrub,
+        language=active_lang,
+        auth_header_name=ai_auth_header,
+        auth_scheme=ai_auth_scheme,
+        strict_cloud_mode=strict_cloud,
+    )
+    if cfg.provider != AIProviderType.NONE:
+        if ai_model:
+            save_ai_model_pref(cfg.provider, cfg.model)
+        else:
+            if ai_provider is not None:
+                save_ai_provider_pref(cfg.provider)
+            if not get_saved_ai_model(cfg.provider):
+                cfg.model = resolve_default_or_latest_model(cfg)
+    return cfg
+
+
 @app.command()
 def lang(
     code: Optional[str] = typer.Argument(
@@ -558,6 +606,71 @@ def lang(
 
 
 @app.command()
+def model(
+    provider: Optional[AIProviderType] = typer.Argument(
+        None,
+        help="Fournisseur IA (ollama, openai, anthropic, gemini, mistral, openrouter, custom).",
+    ),
+    model_name: Optional[str] = typer.Argument(
+        None,
+        help="Nom du modèle à définir par défaut pour les prochains lancements.",
+    ),
+    reset: bool = typer.Option(
+        False,
+        "--reset",
+        help="Effacer le modèle enregistré pour revenir automatiquement au dernier modèle sorti.",
+    ),
+) -> None:
+    """Affiche, définit ou réinitialise le modèle IA par défaut (partagé entre CLI et GUI)."""
+    if reset:
+        clear_saved_ai_model_pref(provider)
+        if provider:
+            console.print(
+                f"[cyan]Modèle par défaut réinitialisé pour {provider.value}[/cyan] — le dernier modèle sorti sera sélectionné automatiquement."
+            )
+        else:
+            console.print(
+                "[cyan]Tous les modèles par défaut ont été réinitialisés[/cyan] — le dernier modèle sorti sera sélectionné automatiquement."
+            )
+        return
+
+    if provider and model_name:
+        if provider == AIProviderType.NONE:
+            console.print("[red]Fournisseur invalide.[/red]")
+            raise typer.Exit(code=1)
+        save_ai_model_pref(provider, model_name)
+        console.print(
+            f"[green]Modèle par défaut enregistré :[/green] [bold]{provider.value}[/bold] → [cyan]{model_name}[/cyan] (appliqué au prochain lancement CLI & GUI)."
+        )
+        return
+
+    if provider and not model_name:
+        saved = get_saved_ai_model(provider)
+        if saved:
+            console.print(f"[bold]{provider.value}[/bold] : modèle par défaut enregistré = [cyan]{saved}[/cyan]")
+        else:
+            console.print(
+                f"[bold]{provider.value}[/bold] : [dim]auto (dernier modèle sorti via API)[/dim]"
+            )
+        return
+
+    saved_prov = get_saved_ai_provider()
+    saved_map = list_saved_ai_models()
+    console.print(
+        f"[bold]Fournisseur IA par défaut :[/bold] [cyan]{saved_prov.value if saved_prov else 'non défini (offline en CLI / Ollama en GUI)'}[/cyan]"
+    )
+    if not saved_map:
+        console.print("[dim]Aucun modèle figé : le dernier modèle sorti sera choisi automatiquement pour chaque fournisseur.[/dim]")
+        return
+    tbl = Table(title="Modèles IA par défaut enregistrés", box=box.SIMPLE_HEAD)
+    tbl.add_column("Fournisseur")
+    tbl.add_column("Modèle par défaut")
+    for prov, mod in sorted(saved_map.items()):
+        tbl.add_row(prov, f"[cyan]{mod}[/cyan]")
+    console.print(tbl)
+
+
+@app.command()
 def audit(
     ssh: Optional[str] = typer.Option(None, "--ssh", help="Cible distante au format user@host."),
     ssh_port: int = typer.Option(22, "--ssh-port", help="Port SSH distant."),
@@ -567,12 +680,12 @@ def audit(
     use_sudo: bool = typer.Option(False, "--sudo", help="Utiliser sudo pour les sondes privilégiées."),
     sudo_password: Optional[str] = typer.Option(None, "--sudo-password", help="Mot de passe sudo (préférer --ask-sudo-pass)."),
     ask_sudo_pass: bool = typer.Option(False, "--ask-sudo-pass", help="Demander le mot de passe sudo de façon masquée."),
-    ai_provider: AIProviderType = typer.Option(
-        AIProviderType.NONE,
+    ai_provider: Optional[AIProviderType] = typer.Option(
+        None,
         "--ai-provider",
-        help="Fournisseur IA : ollama, openai, anthropic, gemini, mistral, openrouter, custom, none.",
+        help="Fournisseur IA : ollama, openai, anthropic, gemini, mistral, openrouter, custom, none (par défaut : fournisseur enregistré ou none).",
     ),
-    ai_model: Optional[str] = typer.Option(None, "--ai-model", help="Modèle IA à utiliser."),
+    ai_model: Optional[str] = typer.Option(None, "--ai-model", help="Modèle IA à utiliser (mémorisé pour les prochains lancements)."),
     ai_url: Optional[str] = typer.Option(None, "--ai-url", help="URL du serveur IA local ou endpoint custom."),
     ai_key: Optional[str] = typer.Option(None, "--ai-key", help="Clé API (sinon lue depuis le coffre chiffré ou l'environnement)."),
     ai_auth_header: Optional[str] = typer.Option(None, "--ai-auth-header", help="En-tête HTTP d'authentification personnalisé (ex. Authorization, X-API-Key)."),
@@ -614,16 +727,16 @@ def audit(
         ask_ssh_pass=ask_ssh_pass,
         ask_sudo_pass=ask_sudo_pass,
     )
-    ai_config = load_default_ai_config(
-        provider=ai_provider,
-        model=ai_model,
-        base_url=ai_url,
-        api_key=ai_key,
-        privacy_scrub=not no_scrub,
-        language=active_lang,
-        auth_header_name=ai_auth_header,
-        auth_scheme=ai_auth_scheme,
-        strict_cloud_mode=strict_cloud,
+    ai_config = _resolve_cli_ai_config(
+        ai_provider=ai_provider,
+        ai_model=ai_model,
+        ai_url=ai_url,
+        ai_key=ai_key,
+        no_scrub=no_scrub,
+        active_lang=active_lang,
+        ai_auth_header=ai_auth_header,
+        ai_auth_scheme=ai_auth_scheme,
+        strict_cloud=strict_cloud,
     )
     options = AuditOptions(
         include_hardening=not no_hardening,
@@ -737,7 +850,7 @@ def script(
     finding: Optional[list[str]] = typer.Option(None, "--finding", "-f", help="ID de problème à inclure (répétable)."),
     all_active: bool = typer.Option(False, "--all", help="Inclure tous les problèmes actifs (hors CONNU)."),
     output: Optional[Path] = typer.Option(None, "--output", "-o", help="Chemin du fichier .sh à créer."),
-    ai_provider: AIProviderType = typer.Option(AIProviderType.NONE, "--ai-provider"),
+    ai_provider: Optional[AIProviderType] = typer.Option(None, "--ai-provider"),
     ai_model: Optional[str] = typer.Option(None, "--ai-model"),
     ai_url: Optional[str] = typer.Option(None, "--ai-url"),
     ai_key: Optional[str] = typer.Option(None, "--ai-key"),
@@ -757,16 +870,16 @@ def script(
         raise typer.Exit(code=1) from exc
 
     active_lang = set_active_language(lang_code, persist=False) if lang_code else get_active_language()
-    ai_config = load_default_ai_config(
-        provider=ai_provider,
-        model=ai_model,
-        base_url=ai_url,
-        api_key=ai_key,
-        privacy_scrub=not no_scrub,
-        language=active_lang,
-        auth_header_name=ai_auth_header,
-        auth_scheme=ai_auth_scheme,
-        strict_cloud_mode=strict_cloud,
+    ai_config = _resolve_cli_ai_config(
+        ai_provider=ai_provider,
+        ai_model=ai_model,
+        ai_url=ai_url,
+        ai_key=ai_key,
+        no_scrub=no_scrub,
+        active_lang=active_lang,
+        ai_auth_header=ai_auth_header,
+        ai_auth_scheme=ai_auth_scheme,
+        strict_cloud=strict_cloud,
     )
     use_ai = (not no_ai) and ai_config.provider != AIProviderType.NONE
 
@@ -901,8 +1014,9 @@ def providers(
         )
         models, msg = list_available_models(cfg)
         console.print(f"[{'green' if models else 'yellow'}]{msg}[/{'green' if models else 'yellow'}]")
-        for m in models[:40]:
-            console.print(f"  • {m}")
+        for idx, m in enumerate(models[:40]):
+            badge = " [bold green](dernier sorti)[/bold green]" if idx == 0 else ""
+            console.print(f"  • {m}{badge}")
         if len(models) > 40:
             console.print(f"  [dim]... et {len(models) - 40} autre(s)[/dim]")
     else:
@@ -921,6 +1035,8 @@ def providers(
             auth_header_name=ai_auth_header,
             auth_scheme=ai_auth_scheme,
         )
+        if not ai_model and test_provider != AIProviderType.NONE:
+            cfg.model = resolve_default_or_latest_model(cfg)
         ok, msg = test_ai_connection(cfg)
         console.print(f"[{'green' if ok else 'red'}]{msg}[/{'green' if ok else 'red'}]")
 

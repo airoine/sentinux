@@ -19,7 +19,17 @@ from sentinux.audit_service import (
     run_full_audit,
 )
 from sentinux.collectors.hardware import collect_hardware_info
-from sentinux.config import DEFAULT_BASE_URLS, DEFAULT_MODELS
+from sentinux.config import (
+    DEFAULT_BASE_URLS,
+    DEFAULT_MODELS,
+    clear_saved_ai_model_pref,
+    get_saved_ai_base_url,
+    get_saved_ai_model,
+    get_saved_ai_provider,
+    save_ai_base_url_pref,
+    save_ai_model_pref,
+    save_ai_provider_pref,
+)
 from sentinux.executors.local import LocalExecutor
 from sentinux.gui.widgets import (
     ScoreGauge,
@@ -117,6 +127,7 @@ class SentinuxWindow(Gtk.ApplicationWindow):
         self._active_severity_filter = "all"
         self._audit_running = False
         self._available_models: list[str] = []
+        self._syncing_provider_dd = False
         self._syncing_model_dd = False
         self._syncing_lang_dd = False
         self._last_model_fetch_key: tuple[str, str, str] | None = None
@@ -124,7 +135,7 @@ class SentinuxWindow(Gtk.ApplicationWindow):
         self._hardware_view_mode: str = "local"
 
         self._load_css()
-        self._build_ui()
+        self._build_ui(auto_fetch_models=True)
 
         # Auto-load latest saved report if present, and fetch local PC hardware immediately
         saved = list_saved_reports()
@@ -135,7 +146,7 @@ class SentinuxWindow(Gtk.ApplicationWindow):
             self._navigate("scan")
         self._load_local_hardware_async()
 
-    def _build_ui(self) -> None:
+    def _build_ui(self, *, auto_fetch_models: bool = False) -> None:
         self._nav_buttons.clear()
         self._nav_badges.clear()
         self._filter_chips.clear()
@@ -144,7 +155,7 @@ class SentinuxWindow(Gtk.ApplicationWindow):
         self._build_headerbar()
         self._build_shell()
         self._apply_theme(self._light_mode, save=False)
-        self._on_provider_changed(auto_fetch=False)
+        self._on_provider_changed(auto_fetch=auto_fetch_models, save_pref=False)
         self._refresh_known_view()
         self._refresh_privacy_history_view()
 
@@ -195,8 +206,12 @@ class SentinuxWindow(Gtk.ApplicationWindow):
         self.chk_cve.set_active(st["cve"])
         self.chk_network.set_active(st["network"])
         self.dd_capture.set_selected(st["capture_idx"])
-        self.dd_provider.set_selected(st["provider_idx"])
-        self._on_provider_changed(auto_fetch=False)
+        self._syncing_provider_dd = True
+        try:
+            self.dd_provider.set_selected(st["provider_idx"])
+        finally:
+            self._syncing_provider_dd = False
+        self._on_provider_changed(auto_fetch=False, save_pref=False)
         self.entry_ai_url.set_text(st["ai_url"])
         self.entry_ai_key.set_text(st["ai_key"])
         self.chk_remember_key.set_active(st.get("remember_key", True))
@@ -929,13 +944,27 @@ class SentinuxWindow(Gtk.ApplicationWindow):
         ai_card.append(make_label(t("scan_sec_ai"), css_classes=["card-title"]))
 
         self.dd_provider, _ = make_ellipsized_dropdown([t(k) for _, k in PROVIDER_KEYS])
-        self.dd_provider.set_selected(0)
-        self.dd_provider.connect("notify::selected", lambda *_: self._on_provider_changed(auto_fetch=True))
+        saved_prov = get_saved_ai_provider()
+        initial_prov_idx = 0
+        if saved_prov is not None:
+            for idx, (p_enum, _k) in enumerate(PROVIDER_KEYS):
+                if p_enum == saved_prov:
+                    initial_prov_idx = idx
+                    break
+        self._syncing_provider_dd = True
+        try:
+            self.dd_provider.set_selected(initial_prov_idx)
+        finally:
+            self._syncing_provider_dd = False
+        self.dd_provider.connect("notify::selected", self._on_provider_dropdown_changed)
         ai_card.append(self.dd_provider)
 
         self.ai_fields_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         self.entry_ai_url = Gtk.Entry(placeholder_text=t("scan_ai_url_ph"))
-        self.entry_ai_url.connect("activate", lambda *_: self._on_fetch_models(force=True))
+        self.entry_ai_url.connect("activate", self._on_url_entry_committed)
+        url_focus = Gtk.EventControllerFocus()
+        url_focus.connect("leave", lambda *_: self._save_url_if_custom())
+        self.entry_ai_url.add_controller(url_focus)
         self.ai_fields_box.append(make_label(t("scan_ai_url_lbl"), css_classes=["dim-text"]))
         self.ai_fields_box.append(self.entry_ai_url)
 
@@ -972,9 +1001,14 @@ class SentinuxWindow(Gtk.ApplicationWindow):
         self.btn_fetch_models = Gtk.Button(label=t("scan_btn_fetch_models"))
         self.btn_fetch_models.add_css_class("btn-secondary")
         self.btn_fetch_models.connect("clicked", lambda *_: self._on_fetch_models(force=True))
+        self.btn_reset_model = Gtk.Button(label=t("scan_btn_reset_model"))
+        self.btn_reset_model.add_css_class("btn-ghost")
+        self.btn_reset_model.set_visible(False)
+        self.btn_reset_model.connect("clicked", self._on_reset_model_clicked)
         self.lbl_models_status = make_label("", css_classes=["dim-text"])
         self.lbl_models_status.set_hexpand(True)
         models_hdr.append(self.btn_fetch_models)
+        models_hdr.append(self.btn_reset_model)
         models_hdr.append(self.lbl_models_status)
         self.ai_fields_box.append(models_hdr)
 
@@ -984,6 +1018,10 @@ class SentinuxWindow(Gtk.ApplicationWindow):
         self.ai_fields_box.append(self.dd_ai_model)
 
         self.entry_ai_model = Gtk.Entry(placeholder_text=t("scan_ai_model_ph"))
+        self.entry_ai_model.connect("activate", self._on_model_entry_committed)
+        model_focus = Gtk.EventControllerFocus()
+        model_focus.connect("leave", lambda *_: self._on_model_entry_committed())
+        self.entry_ai_model.add_controller(model_focus)
         self.ai_fields_box.append(self.entry_ai_model)
 
         auth_exp = Gtk.Expander(label=t("scan_auth_exp"))
@@ -1283,17 +1321,39 @@ class SentinuxWindow(Gtk.ApplicationWindow):
         elif force:
             self._on_fetch_models(force=True)
 
-    def _on_provider_changed(self, *, auto_fetch: bool = True) -> None:
+    def _on_provider_dropdown_changed(self, *_args) -> None:
+        if self._syncing_provider_dd:
+            return
+        self._on_provider_changed(auto_fetch=True, save_pref=True)
+
+    def _save_url_if_custom(self) -> None:
         provider = self._selected_provider()
+        url = self.entry_ai_url.get_text().strip()
+        if provider != AIProviderType.NONE and url and url != DEFAULT_BASE_URLS.get(provider, ""):
+            save_ai_base_url_pref(provider, url)
+
+    def _on_url_entry_committed(self, *_args) -> None:
+        self._save_url_if_custom()
+        self._on_fetch_models(force=True)
+
+    def _on_provider_changed(self, *, auto_fetch: bool = True, save_pref: bool = False) -> None:
+        provider = self._selected_provider()
+        if save_pref:
+            save_ai_provider_pref(provider)
         is_none = provider == AIProviderType.NONE
         self.ai_fields_box.set_visible(not is_none)
         self._last_model_fetch_key = None
         has_saved_key = False
         if not is_none:
-            self.entry_ai_url.set_text(DEFAULT_BASE_URLS.get(provider, ""))
-            default_model = DEFAULT_MODELS.get(provider, "")
-            self._set_model_choices([default_model] if default_model else [], select_model=default_model)
-            self.lbl_models_status.set_text("")
+            saved_url = get_saved_ai_base_url(provider)
+            self.entry_ai_url.set_text(saved_url or DEFAULT_BASE_URLS.get(provider, ""))
+            saved_model = get_saved_ai_model(provider)
+            initial_model = saved_model or DEFAULT_MODELS.get(provider, "")
+            self._set_model_choices([initial_model] if initial_model else [], select_model=initial_model)
+            self.btn_reset_model.set_visible(bool(saved_model))
+            self.lbl_models_status.set_text(
+                t("scan_model_saved_fmt", model=saved_model) if saved_model else ""
+            )
             self.entry_ai_key.set_text("")
             has_saved_key = self._refresh_key_vault_status()
         self.lbl_ai_test.set_text("")
@@ -1316,7 +1376,9 @@ class SentinuxWindow(Gtk.ApplicationWindow):
                 if select_model and select_model in self._available_models:
                     target_idx = self._available_models.index(select_model)
                 self.dd_ai_model.set_selected(target_idx)
-                self.entry_ai_model.set_text(self._available_models[target_idx])
+                self.entry_ai_model.set_text(
+                    select_model if select_model else self._available_models[target_idx]
+                )
             elif select_model:
                 self.entry_ai_model.set_text(select_model)
         finally:
@@ -1327,7 +1389,43 @@ class SentinuxWindow(Gtk.ApplicationWindow):
             return
         idx = self.dd_ai_model.get_selected()
         if 0 <= idx < len(self._available_models):
-            self.entry_ai_model.set_text(self._available_models[idx])
+            chosen = self._available_models[idx]
+            self.entry_ai_model.set_text(chosen)
+            provider = self._selected_provider()
+            if provider != AIProviderType.NONE and chosen:
+                save_ai_model_pref(provider, chosen)
+                self.btn_reset_model.set_visible(True)
+                self.lbl_models_status.set_text(t("scan_model_saved_fmt", model=chosen))
+
+    def _on_model_entry_committed(self, *_args) -> None:
+        if self._syncing_model_dd:
+            return
+        provider = self._selected_provider()
+        typed = self.entry_ai_model.get_text().strip()
+        if provider == AIProviderType.NONE or not typed:
+            return
+        # Only pin if user explicitly changed away from current auto-latest/default
+        auto_model = self._available_models[0] if self._available_models else DEFAULT_MODELS.get(provider, "")
+        existing_saved = get_saved_ai_model(provider)
+        if existing_saved == typed:
+            return
+        if existing_saved is None and typed == auto_model:
+            return
+        save_ai_model_pref(provider, typed)
+        self.btn_reset_model.set_visible(True)
+        self.lbl_models_status.set_text(t("scan_model_saved_fmt", model=typed))
+
+    def _on_reset_model_clicked(self, *_args) -> None:
+        provider = self._selected_provider()
+        if provider == AIProviderType.NONE:
+            return
+        clear_saved_ai_model_pref(provider)
+        self.btn_reset_model.set_visible(False)
+        if self._available_models:
+            latest = self._available_models[0]
+            self._set_model_choices(self._available_models, select_model=latest)
+            self.lbl_models_status.set_text(t("scan_model_auto_latest_fmt", model=latest))
+        self._on_fetch_models(force=True)
 
     def _update_launch_sensitivity(self, *_args) -> None:
         self.btn_start_audit.set_sensitive(self.chk_risk_ack.get_active() and not self._audit_running)
@@ -1348,17 +1446,34 @@ class SentinuxWindow(Gtk.ApplicationWindow):
 
         self.lbl_models_status.set_text(t("scan_fetching_models"))
         self.btn_fetch_models.set_sensitive(False)
-        current_model = self.entry_ai_model.get_text().strip()
+        target_provider = cfg.provider
 
         def _worker() -> None:
             models, status_msg = list_available_models(cfg)
 
             def _done() -> bool:
                 self.btn_fetch_models.set_sensitive(True)
+                if self._selected_provider() != target_provider:
+                    return False
                 if models:
-                    preferred = current_model if current_model in models else models[0]
-                    self._set_model_choices(models, select_model=preferred)
-                    self.lbl_models_status.set_text(status_msg)
+                    saved_model = get_saved_ai_model(target_provider)
+                    if saved_model:
+                        display_models = (
+                            models if saved_model in models else [saved_model, *models]
+                        )
+                        self._set_model_choices(display_models, select_model=saved_model)
+                        self.btn_reset_model.set_visible(True)
+                        self.lbl_models_status.set_text(
+                            f"{status_msg} · {t('scan_model_saved_fmt', model=saved_model)}"
+                        )
+                    else:
+                        # No pinned model yet: automatically select the latest released model (models[0])
+                        latest_model = models[0]
+                        self._set_model_choices(models, select_model=latest_model)
+                        self.btn_reset_model.set_visible(False)
+                        self.lbl_models_status.set_text(
+                            f"{status_msg} · {t('scan_model_auto_latest_fmt', model=latest_model)}"
+                        )
                 else:
                     self.lbl_models_status.set_text(status_msg)
                 return False

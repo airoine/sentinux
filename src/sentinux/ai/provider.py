@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import re
+from datetime import datetime
 from typing import Any
 
 import httpx
 
 from sentinux.ai.scrubber import AIPrivacyBlockError, verify_safe_for_ai
-from sentinux.config import DEFAULT_BASE_URLS, DEFAULT_MODELS
+from sentinux.config import DEFAULT_BASE_URLS, DEFAULT_MODELS, get_saved_ai_model
 from sentinux.models import AIConfig, AIProviderType
 from sentinux.secrets_vault import (
     get_all_stored_secrets_for_redaction,
@@ -21,6 +23,30 @@ OPENAI_COMPAT_PROVIDERS = {
     AIProviderType.OPENROUTER,
     AIProviderType.CUSTOM,
 }
+
+NON_CHAT_TOKENS = (
+    "embedding",
+    "embed",
+    "whisper",
+    "tts",
+    "dall-e",
+    "moderation",
+    "babbage",
+    "davinci",
+    "transcribe",
+    "image",
+    "imagen",
+    "veo",
+    "lyria",
+    "audio",
+    "realtime",
+    "sora",
+    "aqa",
+    "robotics",
+    "ocr",
+    "voxtral",
+    "rerank",
+)
 
 
 class AIProviderError(RuntimeError):
@@ -42,40 +68,196 @@ def _resolve_api_key(config: AIConfig) -> str:
     return os.getenv(env_var, "") if env_var else ""
 
 
+def _parse_iso_timestamp(raw: Any) -> float:
+    """Parse an ISO-8601 timestamp or numeric UNIX epoch into seconds (0.0 if absent)."""
+    if isinstance(raw, (int, float)) and raw > 0:
+        return float(raw)
+    if isinstance(raw, str) and raw.strip():
+        txt = raw.strip()
+        if txt.isdigit():
+            return float(txt)
+        try:
+            return datetime.fromisoformat(txt.replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            return 0.0
+    return 0.0
+
+
+def _extract_release_date(model_id: str) -> int:
+    """Extract release date integer (YYYYMMDD) from model IDs like -2026-05-14, -20260514, or -2512."""
+    # YYYY-MM-DD
+    m = re.search(r"(20[2-3]\d)-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])", model_id)
+    if m:
+        return int(f"{m.group(1)}{m.group(2)}{m.group(3)}")
+    # YYYYMMDD
+    m = re.search(r"(?<!\d)(20[2-3]\d)(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])(?!\d)", model_id)
+    if m:
+        return int(f"{m.group(1)}{m.group(2)}{m.group(3)}")
+    # MM-DD (e.g. gemini-2.5-pro-preview-05-06)
+    m = re.search(r"-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])(?:\b|$)", model_id)
+    if m:
+        return int(f"2000{m.group(1)}{m.group(2)}")
+    # YYMM (e.g. mistral-large-2512)
+    m = re.search(r"-(2[3-9])(0[1-9]|1[0-2])(?:\b|$)", model_id)
+    if m:
+        return int(f"20{m.group(1)}{m.group(2)}01")
+    return 0
+
+
+def _extract_version_tuple(model_id: str) -> tuple[int, int, int]:
+    """Extract primary semantic version (major, minor, patch) from a model ID."""
+    low = model_id.lower()
+    # Gemini: gemini-3.1-pro, gemini-2.5-flash, gemini-2.0-flash
+    m = re.search(r"gemini-(\d+)(?:\.(\d+))?(?:\.(\d+))?", low)
+    if m:
+        return (int(m.group(1)), int(m.group(2) or 0), int(m.group(3) or 0))
+    # OpenAI GPT: gpt-5.2, gpt-5, gpt-4.5, gpt-4.1, gpt-4o
+    m = re.search(r"gpt-(\d+)(?:\.(\d+))?(?:\.(\d+))?", low)
+    if m:
+        return (int(m.group(1)), int(m.group(2) or 0), int(m.group(3) or 0))
+    # OpenAI reasoning: o4-mini, o3, o1
+    m = re.search(r"(?:^|/)o(\d+)(?:\.(\d+))?(?:-|$)", low)
+    if m:
+        return (int(m.group(1)), int(m.group(2) or 0), 0)
+    # Anthropic Claude: claude-sonnet-4-6, claude-opus-4-5, claude-3-7-sonnet, claude-3-5-sonnet
+    m = re.search(r"claude-(?:(?:opus|sonnet|haiku)-)?(\d+)[.-](\d+)", low)
+    if m:
+        return (int(m.group(1)), int(m.group(2)), 0)
+    m = re.search(r"claude-(?:(?:opus|sonnet|haiku)-)?(\d+)(?:-|$)", low)
+    if m:
+        return (int(m.group(1)), 0, 0)
+    # Generic version like llama3.3, qwen3, mistral-small-3.1
+    m = re.search(r"(\d+)\.(\d+)(?:\.(\d+))?", low)
+    if m:
+        return (int(m.group(1)), int(m.group(2)), int(m.group(3) or 0))
+    return (0, 0, 0)
+
+
+def _is_non_chat_model(model_id: str) -> bool:
+    low = model_id.lower()
+    return any(tok in low for tok in NON_CHAT_TOKENS)
+
+
 def list_ollama_models(base_url: str = "http://127.0.0.1:11434", timeout: float = 4.0) -> list[str]:
-    """Query a local Ollama server for available installed models."""
+    """Query a local Ollama server for installed models, sorted newest modified/pulled first."""
     url = base_url.rstrip("/") + "/api/tags"
     try:
         with httpx.Client(timeout=timeout) as client:
             resp = client.get(url)
             resp.raise_for_status()
             data = resp.json()
-            return [m["name"] for m in data.get("models", []) if "name" in m]
+            entries = [m for m in data.get("models", []) if isinstance(m, dict) and m.get("name")]
+            entries.sort(
+                key=lambda m: (
+                    _parse_iso_timestamp(m.get("modified_at")),
+                    _extract_version_tuple(str(m["name"])),
+                ),
+                reverse=True,
+            )
+            return list(dict.fromkeys(str(m["name"]) for m in entries))
     except Exception:
         return []
 
 
-def _filter_openai_chat_models(model_ids: list[str]) -> list[str]:
-    """Keep chat/reasoning models first and hide non-text endpoints (tts, whisper, dall-e, embeddings)."""
-    excluded = ("embedding", "whisper", "tts", "dall-e", "moderation", "babbage", "davinci", "transcribe", "image")
-    filtered = [m for m in model_ids if not any(tok in m.lower() for tok in excluded)]
-    candidates = filtered or model_ids
+def _sort_openai_models_latest_first(items: list[dict[str, Any]]) -> list[str]:
+    """Filter to chat/reasoning models and sort latest released first (created DESC, version DESC)."""
+    chat_items = [it for it in items if not _is_non_chat_model(str(it["id"]))]
+    candidates = chat_items or items
 
-    def _rank(mid: str) -> tuple[int, str]:
+    def _key(it: dict[str, Any]) -> tuple[int, float, tuple[int, int, int], int, int, str]:
+        mid = str(it["id"])
         low = mid.lower()
-        if low.startswith(("gpt-5", "gpt-4.1", "gpt-4o")):
-            return (0, low)
-        if low.startswith(("o4", "o3", "o1")):
-            return (1, low)
-        if low.startswith("gpt-4"):
-            return (2, low)
-        return (3, low)
+        is_flagship = 1 if low.startswith(("gpt-", "o1", "o3", "o4", "chatgpt-")) else 0
+        created = _parse_iso_timestamp(it.get("created"))
+        ver = _extract_version_tuple(mid)
+        rel_date = _extract_release_date(mid)
+        is_canonical = 1 if (rel_date == 0 and "preview" not in low) else 0
+        return (is_flagship, created, ver, rel_date, is_canonical, mid)
 
-    return sorted(dict.fromkeys(candidates), key=_rank)
+    ordered = sorted(candidates, key=_key, reverse=True)
+    return list(dict.fromkeys(str(it["id"]) for it in ordered))
+
+
+def _sort_gemini_models_latest_first(names: list[str]) -> list[str]:
+    """Sort Gemini generateContent models newest version & release first."""
+    chat_names = [n for n in names if not _is_non_chat_model(n)]
+    candidates = chat_names or names
+
+    def _key(name: str) -> tuple[int, tuple[int, int, int], int, int, int, str]:
+        low = name.lower()
+        is_gemini = 1 if low.startswith("gemini-") else 0
+        ver = _extract_version_tuple(name)
+        rel_date = _extract_release_date(name)
+        # Prefer stable/latest over experimental at identical version, and pro/flash over lite
+        stability = 2 if ("latest" in low or ("exp" not in low and "preview" not in low)) else (1 if "preview" in low else 0)
+        tier = 2 if "-pro" in low else (1 if "-flash" in low and "lite" not in low else 0)
+        return (is_gemini, ver, rel_date, stability, tier, name)
+
+    ordered = sorted(dict.fromkeys(candidates), key=_key, reverse=True)
+    return ordered
+
+
+def _sort_anthropic_models_latest_first(items: list[dict[str, Any]]) -> list[str]:
+    """Sort Anthropic models latest released first (created_at DESC, version DESC, date DESC)."""
+    def _key(it: dict[str, Any]) -> tuple[float, tuple[int, int, int], int, str]:
+        mid = str(it["id"])
+        created = _parse_iso_timestamp(it.get("created_at") or it.get("created"))
+        ver = _extract_version_tuple(mid)
+        rel_date = _extract_release_date(mid)
+        return (created, ver, rel_date, mid)
+
+    ordered = sorted(items, key=_key, reverse=True)
+    return list(dict.fromkeys(str(it["id"]) for it in ordered))
+
+
+def _sort_generic_compat_models_latest_first(
+    items: list[dict[str, Any]],
+    *,
+    filter_chat: bool = True,
+) -> list[str]:
+    """Sort Mistral / OpenRouter / Custom models latest released first."""
+    candidates = items
+    if filter_chat:
+        filtered = []
+        for it in items:
+            mid = str(it["id"])
+            caps = it.get("capabilities")
+            if isinstance(caps, dict) and caps.get("completion_chat") is False:
+                continue
+            if _is_non_chat_model(mid):
+                continue
+            filtered.append(it)
+        if filtered:
+            candidates = filtered
+
+    has_timestamps = any(_parse_iso_timestamp(it.get("created")) > 0 for it in candidates)
+    if not has_timestamps:
+        ordered = sorted(
+            candidates,
+            key=lambda it: (
+                1 if "latest" in str(it["id"]).lower() else 0,
+                _extract_release_date(str(it["id"])),
+                _extract_version_tuple(str(it["id"])),
+                str(it["id"]),
+            ),
+            reverse=True,
+        )
+    else:
+        ordered = sorted(
+            candidates,
+            key=lambda it: (
+                _parse_iso_timestamp(it.get("created")),
+                _extract_release_date(str(it["id"])),
+                _extract_version_tuple(str(it["id"])),
+                str(it["id"]),
+            ),
+            reverse=True,
+        )
+    return list(dict.fromkeys(str(it["id"]) for it in ordered))
 
 
 def list_available_models(config: AIConfig, *, timeout: float = 10.0) -> tuple[list[str], str]:
-    """Discover available models dynamically using the configured provider, URL, and API key."""
+    """Discover available models dynamically, ordered newest released first (`models[0]`)."""
     provider = config.provider
     if provider == AIProviderType.NONE:
         return [], "Mode hors-ligne sans IA."
@@ -110,7 +292,7 @@ def list_available_models(config: AIConfig, *, timeout: float = 10.0) -> tuple[l
                     return [], "Clé API Gemini refusée (401/403) — vérifiez votre clé."
                 resp.raise_for_status()
                 data = resp.json()
-            models = []
+            raw_names: list[str] = []
             for item in data.get("models", []):
                 methods = item.get("supportedGenerationMethods", [])
                 if methods and "generateContent" not in methods:
@@ -119,14 +301,8 @@ def list_available_models(config: AIConfig, *, timeout: float = 10.0) -> tuple[l
                 if name.startswith("models/"):
                     name = name[len("models/") :]
                 if name:
-                    models.append(name)
-            models.sort(
-                key=lambda m: (
-                    0 if "gemini-2.5" in m else (1 if "gemini-2.0" in m else (2 if "gemini" in m else 3)),
-                    m,
-                )
-            )
-            models = list(dict.fromkeys(models))
+                    raw_names.append(name)
+            models = _sort_gemini_models_latest_first(raw_names)
             return models, f"{len(models)} modèle(s) Gemini disponible(s)."
         except Exception as exc:
             return [], f"Erreur récupération modèles Gemini : {redact_secrets_from_text(str(exc), [api_key])}"
@@ -147,7 +323,8 @@ def list_available_models(config: AIConfig, *, timeout: float = 10.0) -> tuple[l
                     return [], "Clé API Anthropic refusée (401/403) — vérifiez votre clé."
                 resp.raise_for_status()
                 data = resp.json()
-            models = [str(item["id"]) for item in data.get("data", []) if "id" in item]
+            raw_items = [it for it in data.get("data", []) if isinstance(it, dict) and it.get("id")]
+            models = _sort_anthropic_models_latest_first(raw_items)
             return models, f"{len(models)} modèle(s) Anthropic disponible(s)."
         except Exception as exc:
             return [], f"Erreur récupération modèles Anthropic : {redact_secrets_from_text(str(exc), [api_key])}"
@@ -164,16 +341,31 @@ def list_available_models(config: AIConfig, *, timeout: float = 10.0) -> tuple[l
                     return [], f"Clé API {provider.value} refusée (401/403) — vérifiez votre clé."
                 resp.raise_for_status()
                 data = resp.json()
-            raw_ids = [str(item["id"]) for item in data.get("data", []) if isinstance(item, dict) and "id" in item]
+            raw_items = [it for it in data.get("data", []) if isinstance(it, dict) and it.get("id")]
             if provider == AIProviderType.OPENAI:
-                models = _filter_openai_chat_models(raw_ids)
+                models = _sort_openai_models_latest_first(raw_items)
             else:
-                models = sorted(dict.fromkeys(raw_ids))
+                models = _sort_generic_compat_models_latest_first(
+                    raw_items, filter_chat=(provider != AIProviderType.CUSTOM)
+                )
             return models, f"{len(models)} modèle(s) {provider.value} disponible(s)."
         except Exception as exc:
             return [], f"Erreur récupération modèles ({provider.value}) : {redact_secrets_from_text(str(exc), [api_key])}"
 
     return [], f"Fournisseur non supporté : {provider.value}"
+
+
+def resolve_default_or_latest_model(config: AIConfig, *, timeout: float = 5.0) -> str:
+    """Resolve the model to use: saved user preference -> latest released from API -> static fallback."""
+    if config.provider == AIProviderType.NONE:
+        return ""
+    saved = get_saved_ai_model(config.provider)
+    if saved:
+        return saved
+    models, _ = list_available_models(config, timeout=timeout)
+    if models:
+        return models[0]
+    return config.model or DEFAULT_MODELS.get(config.provider, "")
 
 
 def _build_auth_headers(config: AIConfig) -> dict[str, str]:

@@ -5,7 +5,14 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from sentinux.ai.analyzer import analyze_report_with_ai, generate_ai_remediation
-from sentinux.ai.provider import list_available_models
+from sentinux.ai.provider import list_available_models, resolve_default_or_latest_model
+from sentinux.config import (
+    clear_saved_ai_model_pref,
+    get_saved_ai_model,
+    get_saved_ai_provider,
+    load_default_ai_config,
+    save_ai_model_pref,
+)
 from sentinux.models import (
     AIConfig,
     AIProviderType,
@@ -155,38 +162,105 @@ def test_list_available_models_openai_gemini_anthropic():
     assert models == []
     assert "clé API" in msg
 
+    # OpenAI: sorted latest released first by `created` timestamp (and non-chat hidden)
     fake_openai_resp = MagicMock(status_code=200)
     fake_openai_resp.json.return_value = {
         "data": [
-            {"id": "text-embedding-3-small"},
-            {"id": "whisper-1"},
-            {"id": "gpt-4o-mini"},
-            {"id": "gpt-4.1"},
-            {"id": "o3-mini"},
+            {"id": "text-embedding-3-small", "created": 1706000000},
+            {"id": "whisper-1", "created": 1677532384},
+            {"id": "gpt-4o-mini", "created": 1721172741},
+            {"id": "gpt-4.1", "created": 1744600000},
+            {"id": "gpt-5.2", "created": 1765000000},
+            {"id": "o3-mini", "created": 1738281600},
         ]
     }
     with patch("httpx.Client.get", return_value=fake_openai_resp):
         models, _ = list_available_models(AIConfig(provider=AIProviderType.OPENAI, api_key="test-key"))
-    assert "gpt-4.1" in models
-    assert "gpt-4o-mini" in models
+    assert models[0] == "gpt-5.2"
+    assert models.index("gpt-5.2") < models.index("gpt-4.1") < models.index("gpt-4o-mini")
     assert "o3-mini" in models
     assert "whisper-1" not in models
     assert "text-embedding-3-small" not in models
 
+    # Gemini: dynamically ranks newest major/minor version first (3.0 > 2.5 > 2.0)
     fake_gemini_resp = MagicMock(status_code=200)
     fake_gemini_resp.json.return_value = {
         "models": [
             {"name": "models/embedding-001", "supportedGenerationMethods": ["embedContent"]},
+            {"name": "models/gemini-2.0-flash", "supportedGenerationMethods": ["generateContent"]},
             {"name": "models/gemini-2.5-flash", "supportedGenerationMethods": ["generateContent"]},
             {"name": "models/gemini-2.5-pro", "supportedGenerationMethods": ["generateContent"]},
+            {"name": "models/gemini-3.0-pro", "supportedGenerationMethods": ["generateContent"]},
         ]
     }
     with patch("httpx.Client.get", return_value=fake_gemini_resp):
         models, _ = list_available_models(AIConfig(provider=AIProviderType.GEMINI, api_key="test-key"))
-    assert models == ["gemini-2.5-flash", "gemini-2.5-pro"]
+    assert models[0] == "gemini-3.0-pro"
+    assert models == ["gemini-3.0-pro", "gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.0-flash"]
+
+    # Anthropic: newest created_at first
+    fake_anth_resp = MagicMock(status_code=200)
+    fake_anth_resp.json.return_value = {
+        "data": [
+            {"id": "claude-3-5-sonnet-20241022", "created_at": "2024-10-22T00:00:00Z"},
+            {"id": "claude-sonnet-4-6-20260514", "created_at": "2026-05-14T00:00:00Z"},
+            {"id": "claude-sonnet-4-5-20250929", "created_at": "2025-09-29T00:00:00Z"},
+        ]
+    }
+    with patch("httpx.Client.get", return_value=fake_anth_resp):
+        models, _ = list_available_models(AIConfig(provider=AIProviderType.ANTHROPIC, api_key="test-key"))
+    assert models[0] == "claude-sonnet-4-6-20260514"
+
+    # Ollama: newest modified_at first
+    fake_ollama_resp = MagicMock(status_code=200)
+    fake_ollama_resp.json.return_value = {
+        "models": [
+            {"name": "llama3.1:8b", "modified_at": "2025-02-01T10:00:00Z"},
+            {"name": "qwen3:14b", "modified_at": "2026-11-15T12:30:00Z"},
+        ]
+    }
+    with patch("httpx.Client.get", return_value=fake_ollama_resp):
+        models, _ = list_available_models(AIConfig(provider=AIProviderType.OLLAMA))
+    assert models == ["qwen3:14b", "llama3.1:8b"]
 
     fake_401 = MagicMock(status_code=401)
     with patch("httpx.Client.get", return_value=fake_401):
         models, msg = list_available_models(AIConfig(provider=AIProviderType.ANTHROPIC, api_key="bad-key"))
     assert models == []
     assert "401" in msg
+
+
+def test_model_preference_persistence_and_auto_latest_fallback():
+    # Initially no pinned model -> resolve_default_or_latest_model picks latest released from API
+    cfg = AIConfig(provider=AIProviderType.GEMINI, api_key="test-key")
+    with patch(
+        "sentinux.ai.provider.list_available_models",
+        return_value=(["gemini-3.0-pro", "gemini-2.5-flash"], "2 models"),
+    ):
+        resolved = resolve_default_or_latest_model(cfg)
+    assert resolved == "gemini-3.0-pro"
+
+    # Once user picks a model, it becomes the persisted default for next launch
+    save_ai_model_pref(AIProviderType.GEMINI, "gemini-2.5-flash")
+    assert get_saved_ai_provider() == AIProviderType.GEMINI
+    assert get_saved_ai_model(AIProviderType.GEMINI) == "gemini-2.5-flash"
+
+    reloaded = load_default_ai_config()
+    assert reloaded.provider == AIProviderType.GEMINI
+    assert reloaded.model == "gemini-2.5-flash"
+
+    # Saved model takes precedence over auto-latest until reset
+    with patch(
+        "sentinux.ai.provider.list_available_models",
+        return_value=(["gemini-3.0-pro", "gemini-2.5-flash"], "2 models"),
+    ):
+        assert resolve_default_or_latest_model(cfg) == "gemini-2.5-flash"
+
+    # Resetting reverts to auto-selecting the latest released model
+    clear_saved_ai_model_pref(AIProviderType.GEMINI)
+    assert get_saved_ai_model(AIProviderType.GEMINI) is None
+    with patch(
+        "sentinux.ai.provider.list_available_models",
+        return_value=(["gemini-3.0-pro", "gemini-2.5-flash"], "2 models"),
+    ):
+        assert resolve_default_or_latest_model(cfg) == "gemini-3.0-pro"
