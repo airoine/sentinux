@@ -6,14 +6,18 @@
 [![Linux](https://img.shields.io/badge/Linux-Ubuntu%20%7C%20Debian%20%7C%20Fedora-26a269?style=flat-square)](https://github.com/airoine/sentinux)
 [![License: GPL v3](https://img.shields.io/badge/license-GPLv3-blue?style=flat-square)](LICENSE)
 
-**Native AI-assisted Linux security auditor, hardware inventory & network leak analyzer for Ubuntu, Debian, and Fedora — shipped as local `.deb` and `.rpm` packages with a full-featured server CLI and a native GTK 4 desktop application.**
+> **Have you ever wondered if your Linux PC quietly has a security hole?**
+> In today's world, you have to watch everything — an outdated package with a known CVE, an SSH key missing a passphrase, a Docker port silently bypassing your firewall, a loose permission on a `.env` file, or an app leaking data in cleartext over the network. Even on Linux, assuming everything is fine is no longer enough.
+>
+> **Sentinux** gives you a fast, transparent security health check for your **Ubuntu, Debian, or Fedora** workstation — and also serves as an instant **quick-audit tool for any Linux server** (directly in the terminal or agentlessly over SSH).
+> **Works with or without AI:** run completely offline with deterministic checks only (`None`), pair it with a **100% local AI** (Ollama, `llama.cpp`, LM Studio, vLLM), or optionally connect a Cloud AI API behind a strict fail-closed privacy shield.
 
-Sentinux runs **locally on your machine with zero web server and zero open HTTP ports**:
-- **On headless servers**: run the full-featured `sentinux` CLI (100% feature parity with the GUI, no graphical libraries required).
-- **On Linux desktops**: open **Sentinux** directly from your GNOME / KDE / XFCE application menu (`sentinux-gui` or `sentinux gui`) to audit your workstation or remote Linux servers agentlessly over SSH.
+Sentinux installs as a native **`.deb` or `.rpm` package** and runs **locally on your machine with zero web server and zero open HTTP ports**:
+- **On headless servers**: run the full-featured `sentinux` CLI (100% feature parity with the GUI, no graphical libraries required) for rapid local or remote server audits.
+- **On Linux desktops**: open **Sentinux** directly from your GNOME / KDE / XFCE application menu (`sentinux-gui` or `sentinux gui`) to inspect your PC or remote Linux servers over SSH.
 
 <p align="center">
-  <img src="docs/screenshots/01-dashboard-dark.png" alt="Sentinux GTK 4 Dashboard (Dark Mode)" width="100%" />
+  <img src="https://raw.githubusercontent.com/airoine/sentinux/main/docs/screenshots/01-dashboard-dark.png" alt="Sentinux GTK 4 Dashboard (Dark Mode)" width="100%" />
 </p>
 
 > [!IMPORTANT]
@@ -89,31 +93,25 @@ Full guides and visual walkthroughs are available in the **[Sentinux GitHub Wiki
 
 ## Screenshots
 
-| Configure Audit & AI Engine | Findings & Read-Only Fix Scripts |
+| Configure Audit, Deep Scan & AI Engine | Findings & Read-Only Fix Scripts |
 | :---: | :---: |
-| ![Configure & Scan](docs/screenshots/03-scan-config.png) | ![Findings & Fix Scripts](docs/screenshots/04-findings-script.png) |
+| ![Configure & Scan](https://raw.githubusercontent.com/airoine/sentinux/main/docs/screenshots/03-scan-config.png) | ![Findings & Fix Scripts](https://raw.githubusercontent.com/airoine/sentinux/main/docs/screenshots/04-findings-script.png) |
+
+| Transparent Audit Command Log | Continuous Monitoring (`systemd --user`) & Baseline Diff |
+| :---: | :---: |
+| ![Audit Command Log](https://raw.githubusercontent.com/airoine/sentinux/main/docs/screenshots/11-command-log.png) | ![Continuous Monitoring & Diff](https://raw.githubusercontent.com/airoine/sentinux/main/docs/screenshots/10-monitoring-diff.png) |
 
 | Hardware & BIOS Specifications | Inbound / Outbound Network & Leaks |
 | :---: | :---: |
-| ![Hardware Specs](docs/screenshots/05-hardware-specs.png) | ![Network & Leaks](docs/screenshots/06-network-leaks.png) |
-
-| Continuous Monitoring (`systemd --user`) & Baseline Diff | Transparent Audit Command Log |
-| :---: | :---: |
-| ![Continuous Monitoring & Diff](docs/screenshots/10-monitoring-diff.png) | ![Audit Command Log](docs/screenshots/11-command-log.png) |
+| ![Hardware Specs](https://raw.githubusercontent.com/airoine/sentinux/main/docs/screenshots/05-hardware-specs.png) | ![Network & Leaks](https://raw.githubusercontent.com/airoine/sentinux/main/docs/screenshots/06-network-leaks.png) |
 
 | AI Privacy Inspector & History | Known Findings Triage & Audit Trail |
 | :---: | :---: |
-| ![AI Privacy Inspector](docs/screenshots/08-privacy-inspector.png) | ![Known Findings](docs/screenshots/07-known-findings.png) |
+| ![AI Privacy Inspector](https://raw.githubusercontent.com/airoine/sentinux/main/docs/screenshots/08-privacy-inspector.png) | ![Known Findings](https://raw.githubusercontent.com/airoine/sentinux/main/docs/screenshots/07-known-findings.png) |
 
-| Light Theme (GNOME Adwaita Light) |
-| :---: |
-| ![Dashboard Light Mode](docs/screenshots/02-dashboard-light.png) |
-
-### Server CLI Output
-
-<p align="center">
-  <img src="docs/screenshots/09-cli-terminal.png" alt="Sentinux Server CLI Output" width="92%" />
-</p>
+| Light Theme (GNOME Adwaita Light) | Server CLI Output |
+| :---: | :---: |
+| ![Dashboard Light Mode](https://raw.githubusercontent.com/airoine/sentinux/main/docs/screenshots/02-dashboard-light.png) | ![Sentinux Server CLI Output](https://raw.githubusercontent.com/airoine/sentinux/main/docs/screenshots/09-cli-terminal.png) |
 
 ---
 
