@@ -1,5 +1,6 @@
 """Sentinux CLI — Complete command-line security auditor for Ubuntu, Debian & Fedora."""
 
+import json
 import os
 from pathlib import Path
 from typing import Optional
@@ -382,6 +383,113 @@ def _render_diff_panel(diff: AuditDiff) -> None:
     console.print(Panel("\n".join(lines), title=title, border_style=border))
 
 
+def _render_command_log(
+    report: AuditReport,
+    *,
+    phase_filter: str = "",
+    status_filter: str = "all",
+    search_query: str = "",
+) -> None:
+    """Render the full audit execution log (commands, file reads, OSV API batches)."""
+    entries = report.command_log
+    mode_lbl = "[bold magenta]Approfondi (Deep Scan)[/bold magenta]" if report.deep_scan else "[cyan]Standard[/cyan]"
+    dur_lbl = f"{report.scan_duration_seconds:.2f}s" if report.scan_duration_seconds else "n/a"
+    pkg_tot = report.metadata.get("packages_total")
+    pkg_chk = report.metadata.get("packages_osv_checked")
+    pkg_part = f"   |   [bold]Paquets OSV.dev :[/bold] {pkg_chk}/{pkg_tot}" if pkg_tot is not None else ""
+
+    if not entries:
+        console.print(
+            Panel(
+                f"[dim]Aucun journal de commandes enregistré dans le rapport {report.report_id} "
+                f"(rapport généré par une version antérieure).[/dim]",
+                title="Journal des commandes d'audit",
+                border_style="dim",
+            )
+        )
+        return
+
+    ok_n = sum(1 for e in entries if e.status == "ok")
+    empty_n = sum(1 for e in entries if e.status == "empty")
+    denied_n = sum(1 for e in entries if e.status == "denied")
+    err_n = sum(1 for e in entries if e.status in ("error", "timeout"))
+
+    summary_lines = [
+        f"[bold]Rapport :[/bold] {report.report_id} ({report.target_label})   |   "
+        f"[bold]Mode :[/bold] {mode_lbl}   |   [bold]Durée :[/bold] {dur_lbl}{pkg_part}",
+        f"[bold]Total sondes :[/bold] {len(entries)}   |   "
+        f"[green]OK : {ok_n}[/green]   |   [dim]Vides : {empty_n}[/dim]   |   "
+        f"[yellow]Accès refusé (sudo requis) : {denied_n}[/yellow]   |   [red]Erreurs/Timeouts : {err_n}[/red]",
+    ]
+    if denied_n > 0:
+        summary_lines.append(
+            "[yellow]Astuce : relancez avec `--sudo` (ou `--ask-sudo-pass`) pour exécuter les vérifications refusées.[/yellow]"
+        )
+    console.print(Panel("\n".join(summary_lines), title="Journal des commandes lancées", border_style="cyan"))
+
+    p_norm = phase_filter.strip().lower()
+    s_norm = status_filter.strip().lower()
+    q_norm = search_query.strip().lower()
+    filtered = []
+    for e in entries:
+        if p_norm and e.phase.lower() != p_norm:
+            continue
+        if s_norm and s_norm != "all":
+            if s_norm == "api":
+                if e.kind != "api":
+                    continue
+            elif e.status.lower() != s_norm:
+                continue
+        if q_norm and q_norm not in f"{e.phase} {e.kind} {e.command} {e.note}".lower():
+            continue
+        filtered.append(e)
+
+    if not filtered:
+        console.print("[dim]Aucune commande ne correspond aux filtres appliqués.[/dim]")
+        return
+
+    status_style = {
+        "ok": "green",
+        "empty": "dim",
+        "denied": "bold yellow",
+        "error": "red",
+        "timeout": "bold red",
+    }
+    tbl = Table(
+        title=f"Commandes exécutées ({len(filtered)}/{len(entries)})",
+        box=box.SIMPLE_HEAD,
+        show_lines=False,
+    )
+    tbl.add_column("#", style="dim", width=4, justify="right")
+    tbl.add_column("Phase", width=11)
+    tbl.add_column("Type", width=6)
+    tbl.add_column("Sudo", width=5)
+    tbl.add_column("Statut", width=8)
+    tbl.add_column("Durée", width=8, justify="right")
+    tbl.add_column("Lignes", width=6, justify="right")
+    tbl.add_column("Commande / Sonde")
+
+    kind_map = {"command": "CMD", "read_file": "FILE", "file_exists": "TEST", "api": "API"}
+    for e in filtered:
+        st_color = status_style.get(e.status, "white")
+        cmd_txt = e.command
+        if e.note and e.status != "ok":
+            cmd_txt = f"{e.command}  [dim]({e.note})[/dim]"
+        elif e.note and e.kind == "api":
+            cmd_txt = f"{e.command}  [dim]({e.note})[/dim]"
+        tbl.add_row(
+            str(e.index),
+            e.phase or "-",
+            kind_map.get(e.kind, e.kind.upper()),
+            "[cyan]sudo[/cyan]" if e.use_sudo else "[dim]-[/dim]",
+            f"[{st_color}]{e.status.upper()}[/{st_color}]",
+            f"{e.duration_ms} ms",
+            str(e.output_lines),
+            cmd_txt,
+        )
+    console.print(tbl)
+
+
 def _render_report_summary(
     report: AuditReport,
     *,
@@ -411,11 +519,26 @@ def _render_report_summary(
     crit_high = sum(1 for f in report.findings if f.severity in (Severity.CRITICAL, Severity.HIGH))
     known_n = sum(1 for f in report.findings if f.is_known)
     cve_n = len(report.vulnerabilities)
+    mode_txt = "[bold magenta]Approfondi (Deep Scan)[/bold magenta]" if report.deep_scan else "Standard"
+    dur_txt = f"{report.scan_duration_seconds:.1f}s" if report.scan_duration_seconds else "n/a"
+    cmd_n = len(report.command_log)
+    denied_n = sum(1 for e in report.command_log if e.status == "denied")
+    pkg_tot = report.metadata.get("packages_total")
+    pkg_chk = report.metadata.get("packages_osv_checked")
+    pkg_cov_txt = f"   [bold]Paquets OSV :[/bold] {pkg_chk}/{pkg_tot}" if pkg_tot is not None else ""
+    cmd_line = ""
+    if cmd_n > 0:
+        denied_part = f" ([yellow]{denied_n} accès refusé(s) sans sudo[/yellow])" if denied_n else ""
+        cmd_line = (
+            f"\n[bold]Audit :[/bold] Mode {mode_txt} ({dur_txt})   "
+            f"[bold]Commandes :[/bold] {cmd_n}{denied_part}{pkg_cov_txt}   "
+            f"[dim](détail : sentinux log {report.report_id})[/dim]"
+        )
     header = (
         f"[bold]Cible :[/bold] {report.target_label}   "
         f"[bold]OS :[/bold] {report.os_info.distro_name} ({report.os_info.kernel})\n"
         f"[bold]Outils :[/bold] paquets={report.os_info.package_manager} | "
-        f"pare-feu={report.os_info.firewall_tool} | MAC={report.os_info.mac_system}{hw_line}\n"
+        f"pare-feu={report.os_info.firewall_tool} | MAC={report.os_info.mac_system}{hw_line}{cmd_line}\n"
         f"[bold]Score :[/bold] [{grade_color}]{report.security_score}/100 (Note {report.risk_grade})[/{grade_color}]   "
         f"[bold]Critique/Élevé :[/bold] {crit_high}   [bold]Connues :[/bold] {known_n}   "
         f"[bold]CVE :[/bold] {cve_n}   [bold]ID Rapport :[/bold] {report.report_id}"
@@ -752,6 +875,17 @@ def audit(
     no_packages: bool = typer.Option(False, "--no-packages", help="Désactive l'audit des paquets logiciels (APT/DNF)."),
     no_cve: bool = typer.Option(False, "--no-cve", help="Désactive la consultation CVE OSV.dev."),
     no_network: bool = typer.Option(False, "--no-network", help="Désactive l'analyse réseau entrant/sortant."),
+    deep_scan: bool = typer.Option(
+        False,
+        "--deep",
+        "--deep-scan",
+        help="Audit approfondi : 100 % des paquets sur OSV.dev, intégrité dpkg/rpm, failles CPU, firmware fwupd, fichiers world-writable & SUID/SGID élargi.",
+    ),
+    show_commands: bool = typer.Option(
+        False,
+        "--show-commands",
+        help="Affiche le journal complet de toutes les commandes exécutées à la fin de l'audit.",
+    ),
     network_capture: int = typer.Option(
         0,
         "--network-capture",
@@ -801,6 +935,7 @@ def audit(
         include_packages=not no_packages,
         include_cve_lookup=not no_cve,
         include_network=not no_network,
+        deep_scan=deep_scan,
         network_capture_seconds=network_capture,
         ask_ai=ai_config.provider != AIProviderType.NONE,
         risk_acknowledged=True,
@@ -813,6 +948,8 @@ def audit(
         report = run_full_audit(target, ai_config, options, progress_callback=_progress)
 
     _render_report_summary(report)
+    if show_commands:
+        _render_command_log(report)
 
     if export_md:
         export_md.write_text(export_report_markdown(report), encoding="utf-8")
@@ -844,10 +981,11 @@ def show(
     cves: bool = typer.Option(False, "--cves", help="Afficher le tableau détaillé des CVE."),
     network_section: bool = typer.Option(False, "--network", help="Afficher l'analyse réseau complète (ports, connexions, DNS, fuites)."),
     hardware: bool = typer.Option(False, "--hardware", help="Afficher les caractéristiques matérielles capturées."),
-    all_sections: bool = typer.Option(False, "--all", "-a", help="Afficher toutes les sections (détails, CVE, réseau, matériel)."),
+    commands: bool = typer.Option(False, "--commands", help="Afficher le journal des commandes exécutées pendant l'audit."),
+    all_sections: bool = typer.Option(False, "--all", "-a", help="Afficher toutes les sections (détails, CVE, réseau, matériel, journal des commandes)."),
     export_md: Optional[Path] = typer.Option(None, "--export-md", help="Exporter ce rapport au format Markdown."),
 ) -> None:
-    """Consulte un rapport d'audit sauvegardé (failles filtrées, CVE, réseau, matériel, export Markdown)."""
+    """Consulte un rapport d'audit sauvegardé (failles filtrées, CVE, réseau, matériel, journal, export Markdown)."""
     try:
         report = load_report(report_ref)
     except FileNotFoundError as exc:
@@ -866,9 +1004,48 @@ def show(
         _render_network_details(report.network, report.target_label)
     if (hardware or all_sections) and report.hardware:
         _render_hardware_details(report.hardware, report.target_label)
+    if commands or all_sections:
+        _render_command_log(report)
     if export_md:
         export_md.write_text(export_report_markdown(report), encoding="utf-8")
         console.print(f"[green]Rapport Markdown exporté :[/green] {export_md}")
+
+
+@app.command()
+def log(
+    report_ref: str = typer.Argument("latest", help="ID du rapport, chemin audit-*.json ou 'latest'."),
+    phase: str = typer.Option("", "--phase", "-p", help="Filtrer par phase (os_detect, hardware, hardening, containers, hygiene, packages, network)."),
+    status: str = typer.Option("all", "--status", help="Filtrer par statut : all, ok, empty, denied, error, timeout, api."),
+    search: str = typer.Option("", "--search", "-s", help="Rechercher un mot-clé dans les commandes."),
+    as_json: bool = typer.Option(False, "--json", help="Sortir le journal des commandes au format JSON."),
+) -> None:
+    """Affiche le journal transparent de toutes les commandes et sondes lancées pendant un audit."""
+    try:
+        report = load_report(report_ref)
+    except FileNotFoundError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=1) from exc
+
+    if as_json:
+        p_norm = phase.strip().lower()
+        s_norm = status.strip().lower()
+        q_norm = search.strip().lower()
+        items = []
+        for e in report.command_log:
+            if p_norm and e.phase.lower() != p_norm:
+                continue
+            if s_norm and s_norm != "all":
+                if s_norm == "api" and e.kind != "api":
+                    continue
+                if s_norm != "api" and e.status.lower() != s_norm:
+                    continue
+            if q_norm and q_norm not in f"{e.phase} {e.kind} {e.command} {e.note}".lower():
+                continue
+            items.append(e.model_dump())
+        typer.echo(json.dumps(items, ensure_ascii=False, indent=2))
+        return
+
+    _render_command_log(report, phase_filter=phase, status_filter=status, search_query=search)
 
 
 @app.command()
@@ -1219,6 +1396,7 @@ def reports() -> None:
     tbl = Table(title="Rapports sauvegardés")
     tbl.add_column("ID", no_wrap=True)
     tbl.add_column("Date")
+    tbl.add_column("Mode")
     tbl.add_column("Cible")
     tbl.add_column("OS")
     tbl.add_column("Score")
@@ -1227,6 +1405,7 @@ def reports() -> None:
         tbl.add_row(
             r.report_id,
             r.created_at[:19],
+            "[magenta]Deep[/magenta]" if r.deep_scan else "[dim]Std[/dim]",
             r.target_label,
             r.os_info.distro_name,
             f"{r.security_score}/100 ({r.risk_grade})",
@@ -1341,9 +1520,10 @@ def diff(
 @app.command("watch-run")
 def watch_run(
     force_notify: bool = typer.Option(False, "--force-notify", help="Envoyer une notification bureau même sans régression."),
+    deep_scan: bool = typer.Option(False, "--deep", "--deep-scan", help="Exécuter le watch-run en mode audit approfondi (Deep Scan)."),
 ) -> None:
-    """Exécute un audit léger en lecture seule, calcule le diff et notifie le bureau en cas de régression."""
-    report, notified, msg = run_scheduled_watch_audit(force_notify=force_notify)
+    """Exécute un audit en lecture seule, calcule le diff et notifie le bureau en cas de régression."""
+    report, notified, msg = run_scheduled_watch_audit(force_notify=force_notify, deep_scan=deep_scan)
     console.print(
         f"[bold cyan]Sentinux watch-run terminé[/bold cyan] — Score : [bold]{report.security_score}/100 ({report.risk_grade})[/bold] "
         f"(rapport {report.report_id})"

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import time
 
 import httpx
 
@@ -117,62 +118,198 @@ def query_osv_vulnerabilities(
     family: DistroFamily,
     *,
     timeout: float = 15.0,
+    deep_scan: bool = False,
+    batch_size: int = 200,
+    executor: CommandExecutor | None = None,
+    stats_out: dict[str, int] | None = None,
 ) -> tuple[list[PackageVulnerability], str | None]:
-    """Query OSV.dev batch API for known CVEs in installed security-critical packages."""
+    """Query OSV.dev batch API for known CVEs.
+
+    Standard mode checks up to 60 prioritized security packages in a single request.
+    Deep scan mode queries 100% of installed packages across paginated batches.
+    """
     ecosystem = OSV_ECOSYSTEM_MAP.get(family)
     if not ecosystem or not packages:
+        if stats_out is not None:
+            stats_out["packages_osv_checked"] = 0
         return [], None
 
-    selected: list[tuple[str, str]] = [
-        (name, ver) for name, ver in packages.items() if name in PRIORITY_PACKAGES
-    ]
-    # Add linux-image-* packages on Ubuntu/Debian
-    for name, ver in packages.items():
-        if name.startswith("linux-image-") and len(selected) < 60:
-            selected.append((name, ver))
-
-    if not selected:
-        selected = list(packages.items())[:40]
+    if deep_scan:
+        selected: list[tuple[str, str]] = sorted(packages.items())
     else:
-        selected = selected[:60]
+        selected = [
+            (name, ver) for name, ver in packages.items() if name in PRIORITY_PACKAGES
+        ]
+        # Add linux-image-* packages on Ubuntu/Debian
+        for name, ver in packages.items():
+            if name.startswith("linux-image-") and len(selected) < 60:
+                selected.append((name, ver))
 
-    queries = [
-        {"package": {"name": name, "ecosystem": ecosystem}, "version": ver}
-        for name, ver in selected
-    ]
+        if not selected:
+            selected = list(packages.items())[:40]
+        else:
+            selected = selected[:60]
+
+    if stats_out is not None:
+        stats_out["packages_osv_checked"] = len(selected)
+
+    eff_batch = max(1, min(batch_size, 500))
+    chunks = [selected[i : i + eff_batch] for i in range(0, len(selected), eff_batch)]
+    vulns: list[PackageVulnerability] = []
+    seen: set[tuple[str, str]] = set()
+    total_batches = len(chunks)
 
     try:
         with httpx.Client(timeout=timeout) as client:
-            resp = client.post("https://api.osv.dev/v1/querybatch", json={"queries": queries})
-            resp.raise_for_status()
-            payload = resp.json()
+            for b_idx, chunk in enumerate(chunks, 1):
+                queries = [
+                    {"package": {"name": name, "ecosystem": ecosystem}, "version": ver}
+                    for name, ver in chunk
+                ]
+                t0 = time.perf_counter()
+                resp = client.post("https://api.osv.dev/v1/querybatch", json={"queries": queries})
+                resp.raise_for_status()
+                payload = resp.json()
+                dur_ms = int((time.perf_counter() - t0) * 1000)
+
+                results = payload.get("results", [])
+                batch_hits = 0
+                for (pkg_name, pkg_ver), entry in zip(chunk, results, strict=False):
+                    for vuln in entry.get("vulns", [])[:5]:
+                        vid = vuln.get("id", "UNKNOWN")
+                        key = (pkg_name, vid)
+                        if key in seen:
+                            continue
+                        seen.add(key)
+                        batch_hits += 1
+                        summary = vuln.get("summary") or f"Vulnérabilité connue ({vid}) sur {pkg_name}"
+                        sev = _infer_osv_severity(vuln)
+                        vulns.append(
+                            PackageVulnerability(
+                                package_name=pkg_name,
+                                installed_version=pkg_ver,
+                                cve_id=vid,
+                                severity=sev,
+                                summary=summary,
+                            )
+                        )
+
+                if executor is not None:
+                    mode_tag = "deep" if deep_scan else "standard"
+                    executor.record_external_event(
+                        kind="api",
+                        command=f"POST https://api.osv.dev/v1/querybatch ({ecosystem}, batch {b_idx}/{total_batches}, {len(chunk)} pkgs, {mode_tag})",
+                        duration_ms=dur_ms,
+                        status="ok" if batch_hits > 0 else "empty",
+                        output_lines=batch_hits,
+                        note=f"{batch_hits} CVE match(es)",
+                        phase="packages",
+                    )
     except Exception as exc:
-        return [], f"Consultation OSV.dev indisponible (mode hors-ligne ou erreur réseau) : {exc}"
-
-    results = payload.get("results", [])
-    vulns: list[PackageVulnerability] = []
-    seen: set[tuple[str, str]] = set()
-
-    for (pkg_name, pkg_ver), entry in zip(selected, results, strict=False):
-        for vuln in entry.get("vulns", [])[:5]:
-            vid = vuln.get("id", "UNKNOWN")
-            key = (pkg_name, vid)
-            if key in seen:
-                continue
-            seen.add(key)
-            summary = vuln.get("summary") or f"Vulnérabilité connue ({vid}) sur {pkg_name}"
-            sev = _infer_osv_severity(vuln)
-            vulns.append(
-                PackageVulnerability(
-                    package_name=pkg_name,
-                    installed_version=pkg_ver,
-                    cve_id=vid,
-                    severity=sev,
-                    summary=summary,
-                )
+        if executor is not None:
+            executor.record_external_event(
+                kind="api",
+                command=f"POST https://api.osv.dev/v1/querybatch ({ecosystem}, {len(selected)} pkgs)",
+                duration_ms=0,
+                status="error",
+                note=str(exc)[:140],
+                phase="packages",
             )
+        return vulns, f"Consultation OSV.dev indisponible (mode hors-ligne ou erreur réseau) : {exc}"
 
     return vulns, None
+
+
+_CRITICAL_INTEGRITY_PREFIXES = (
+    "/bin/",
+    "/sbin/",
+    "/usr/bin/",
+    "/usr/sbin/",
+    "/usr/libexec/",
+    "/lib/",
+    "/lib64/",
+    "/usr/lib/",
+    "/usr/lib64/",
+    "/boot/",
+)
+
+
+def parse_package_integrity_output(output: str, package_manager: str) -> tuple[list[str], list[str]]:
+    """Parse `dpkg --verify` or `rpm -Va` output into (modified_binaries_libs, modified_other).
+
+    Configuration files marked `c` are ignored because normal admin customization is expected.
+    Only files with an actual checksum/digest mismatch (`5` flag) are reported.
+    """
+    mod_critical: list[str] = []
+    mod_other: list[str] = []
+    _ = package_manager
+
+    for raw_line in output.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        parts = line.split()
+        if len(parts) < 2:
+            continue
+        flags = parts[0]
+        # Both dpkg --verify (`??5??????`) and rpm -Va (`S.5....T.`) place digest mismatch at index 2 ('5')
+        if len(flags) < 3 or flags[2] != "5":
+            continue
+        # Skip configuration files (`c` marker between flags and path)
+        if len(parts) >= 3 and parts[1] == "c":
+            continue
+        path = parts[-1]
+        if not path.startswith("/"):
+            continue
+        entry = f"{flags}  {path}"
+        if path.startswith(_CRITICAL_INTEGRITY_PREFIXES):
+            mod_critical.append(entry)
+        else:
+            mod_other.append(entry)
+
+    return mod_critical, mod_other
+
+
+def _check_package_integrity(executor: CommandExecutor, os_info: OSInfo) -> list[Finding]:
+    """Deep-scan check: verify installed system binaries/libraries against distro package hashes."""
+    if os_info.package_manager == "apt":
+        res = executor.run("dpkg --verify 2>/dev/null | head -n 200", timeout=120)
+    elif os_info.package_manager == "dnf":
+        res = executor.run("rpm -Va --nomtime --nocaps 2>/dev/null | head -n 200", timeout=120)
+    else:
+        return []
+
+    if not res.stdout.strip():
+        return []
+
+    mod_critical, mod_other = parse_package_integrity_output(res.stdout, os_info.package_manager)
+    if not mod_critical and not mod_other:
+        return []
+
+    all_hits = mod_critical + mod_other
+    sev = Severity.HIGH if mod_critical else Severity.MEDIUM
+    verify_cmd = "dpkg --verify" if os_info.package_manager == "apt" else "rpm -Va"
+    return [
+        Finding(
+            id="deep-pkg-integrity-modified",
+            category="packages",
+            severity=sev,
+            title=f"Intégrité paquets : {len(all_hits)} fichier(s) système modifié(s) par rapport au paquet officiel",
+            summary=(
+                f"{len(mod_critical)} binaire(s)/bibliothèque(s) critique(s) et {len(mod_other)} autre(s) "
+                f"fichier(s) non-config présentent une empreinte différente du paquet ({verify_cmd})."
+            ),
+            evidence="\n".join(all_hits[:25]),
+            explanation=(
+                "Un binaire ou une bibliothèque système dont l'empreinte diffère du paquet d'origine peut indiquer "
+                "une altération manuelle, une mise à jour interrompue ou une compromission (trojanisation)."
+            ),
+            recommendation=(
+                f"Identifiez le paquet propriétaire (`{'dpkg -S <fichier>' if os_info.package_manager == 'apt' else 'rpm -qf <fichier>'}`) "
+                "et réinstallez le paquet officiel si la modification n'est pas expliquée."
+            ),
+        )
+    ]
 
 
 def _infer_osv_severity(vuln: dict) -> Severity:
@@ -198,8 +335,10 @@ def collect_package_audit(
     os_info: OSInfo,
     *,
     include_cve_lookup: bool = True,
+    deep_scan: bool = False,
+    stats_out: dict[str, int] | None = None,
 ) -> tuple[list[Finding], list[PackageVulnerability], list[str]]:
-    """Collect outdated packages, security updates, and optional OSV CVE matches."""
+    """Collect outdated packages, security updates, optional OSV CVE matches, and deep integrity checks."""
     findings: list[Finding] = []
     vulns: list[PackageVulnerability] = []
     notes: list[str] = []
@@ -325,8 +464,21 @@ def collect_package_audit(
             )
         )
 
+    if stats_out is not None:
+        stats_out["packages_total"] = len(installed)
+        stats_out["packages_osv_checked"] = 0
+
+    if deep_scan:
+        findings.extend(_check_package_integrity(executor, os_info))
+
     if include_cve_lookup and installed:
-        vulns, osv_note = query_osv_vulnerabilities(installed, os_info.family)
+        vulns, osv_note = query_osv_vulnerabilities(
+            installed,
+            os_info.family,
+            deep_scan=deep_scan,
+            executor=executor,
+            stats_out=stats_out,
+        )
         if osv_note:
             notes.append(osv_note)
         if vulns:

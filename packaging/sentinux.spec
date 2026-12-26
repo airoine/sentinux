@@ -1,5 +1,5 @@
 Name:           sentinux
-Version:        1.2.0
+Version:        1.3.0
 Release:        1%{?dist}
 Summary:        AI-assisted Linux security auditor & network leak analyzer (CLI + GTK4)
 
@@ -75,6 +75,10 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/sentinux.desktop
 %{_datadir}/icons/hicolor/scalable/apps/sentinux.svg
 
 %changelog
+* Sat Dec 26 2026 Sentinux Contributors - 1.3.0-1
+- Add transparent Command Execution Audit Log (`RecordingExecutor`, `sentinux log`, `--show-commands`, `show --commands`, dedicated GTK 4 Command Log view, and Markdown export table) with zero password/secret logging and multilingual denied-permission detection
+- Add optional Deep Scan mode (`--deep` / `--deep-scan` and GTK 4 toggle): 100% installed package OSV.dev CVE lookup in paginated batches, `dpkg --verify` / `rpm -Va` system binary integrity check, CPU hardware vulnerability mitigations, `fwupdmgr` firmware updates, world-writable system files, `fs.suid_dumpable`, `auditd` status, and extended SUID/SGID/secret/persistence inspection
+
 * Sat Dec 26 2026 Sentinux Contributors - 1.2.0-1
 - Add Docker/Podman container security & Flatpak/Snap sandbox collector (including Docker UFW firewall bypass detection)
 - Add 100% local workstation/dev hygiene & persistence collector (unencrypted SSH keys, exposed secrets, shell history secret count without recording values, /etc/ld.so.preload, suspicious cron/autostart, deleted running binaries, dangerous SUID)

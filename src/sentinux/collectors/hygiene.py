@@ -215,7 +215,7 @@ def _check_ssh_private_keys(executor: CommandExecutor) -> list[Finding]:
     return findings
 
 
-def _check_exposed_credential_files(executor: CommandExecutor) -> list[Finding]:
+def _check_exposed_credential_files(executor: CommandExecutor, *, deep_scan: bool = False) -> list[Finding]:
     findings: list[Finding] = []
     rel_list = " ".join(f'"$HOME/{p}"' for p in SENSITIVE_CRED_FILES)
     res = executor.run(
@@ -235,11 +235,20 @@ def _check_exposed_credential_files(executor: CommandExecutor) -> list[Finding]:
         if path.endswith((".git-credentials", ".netrc")):
             plaintext_cred_files.append(path)
 
-    # Shallow check for world/group-readable .env files in $HOME (maxdepth 3, fast & safe)
-    env_res = executor.run(
-        "find \"$HOME\" -maxdepth 3 -type f -name '.env' -perm /077 -printf '%m %p\\n' 2>/dev/null | head -n 15",
-        timeout=10,
-    )
+    # Check for world/group-readable .env (and in deep_scan also *.pem/*.key up to depth 5, excluding caches)
+    if deep_scan:
+        env_cmd = (
+            "find \"$HOME\" -maxdepth 5 "
+            "\\( -name '.cache' -o -name 'node_modules' -o -name '.venv' -o -name '.git' -o -name 'Trash' \\) -prune -o "
+            "-type f \\( -name '.env' -o -name '.env.*' -o -name '*.pem' -o -name '*.key' \\) "
+            "-perm /077 -printf '%m %p\\n' 2>/dev/null | head -n 40"
+        )
+        env_timeout = 25
+    else:
+        env_cmd = "find \"$HOME\" -maxdepth 3 -type f -name '.env' -perm /077 -printf '%m %p\\n' 2>/dev/null | head -n 15"
+        env_timeout = 10
+
+    env_res = executor.run(env_cmd, timeout=env_timeout)
     for line in env_res.stdout.splitlines():
         parts = line.strip().split(" ", 1)
         if len(parts) == 2:
@@ -295,12 +304,13 @@ def _check_exposed_credential_files(executor: CommandExecutor) -> list[Finding]:
     return findings
 
 
-def _check_shell_history_leaks(executor: CommandExecutor) -> list[Finding]:
+def _check_shell_history_leaks(executor: CommandExecutor, *, deep_scan: bool = False) -> list[Finding]:
     """Scan user shell history files locally — report ONLY counts and categories, NEVER secret values."""
     total_counts: dict[str, int] = {}
     affected_files: list[str] = []
+    tail_lines = 5000 if deep_scan else 2000
     for rel in (".bash_history", ".zsh_history", ".local/share/fish/fish_history"):
-        res = executor.run(f"[ -f \"$HOME/{rel}\" ] && tail -n 2000 \"$HOME/{rel}\" 2>/dev/null", timeout=8)
+        res = executor.run(f"[ -f \"$HOME/{rel}\" ] && tail -n {tail_lines} \"$HOME/{rel}\" 2>/dev/null", timeout=10)
         if not res.ok or not res.stdout:
             continue
         counts = scan_shell_history_text(res.stdout)
@@ -334,7 +344,7 @@ def _check_shell_history_leaks(executor: CommandExecutor) -> list[Finding]:
     ]
 
 
-def _check_persistence_and_runtime(executor: CommandExecutor) -> list[Finding]:
+def _check_persistence_and_runtime(executor: CommandExecutor, *, deep_scan: bool = False) -> list[Finding]:
     findings: list[Finding] = []
 
     # 1. /etc/ld.so.preload hook (classic Linux rootkit/injection vector)
@@ -380,6 +390,20 @@ def _check_persistence_and_runtime(executor: CommandExecutor) -> list[Finding]:
     )
     if user_units.stdout.strip():
         suspicious_hits.extend(scan_persistence_lines("systemd-user", user_units.stdout))
+
+    if deep_scan:
+        sys_cron = executor.run(
+            "cat /etc/crontab /etc/cron.hourly/* /etc/cron.daily/* 2>/dev/null | head -n 300 || true",
+            timeout=10,
+        )
+        if sys_cron.stdout.strip():
+            suspicious_hits.extend(scan_persistence_lines("/etc/cron*", sys_cron.stdout))
+        sys_units = executor.run(
+            "grep -H '^ExecStart=' /etc/systemd/system/*.service 2>/dev/null | head -n 200 || true",
+            timeout=10,
+        )
+        if sys_units.stdout.strip():
+            suspicious_hits.extend(scan_persistence_lines("/etc/systemd/system", sys_units.stdout))
 
     if suspicious_hits:
         findings.append(
@@ -427,18 +451,25 @@ def _check_persistence_and_runtime(executor: CommandExecutor) -> list[Finding]:
             )
         )
 
-    # 4. Dangerous SUID binaries (GTFOBins or non-standard paths)
-    suid_res = executor.run(
-        "find /usr/bin /usr/sbin /usr/local/bin /tmp /var/tmp -maxdepth 3 -xdev -type f -perm -4000 2>/dev/null | head -n 100",
-        timeout=12,
-    )
+    # 4. Dangerous SUID/SGID binaries (GTFOBins or non-standard paths)
+    if deep_scan:
+        suid_cmd = (
+            "find /usr /opt /var /tmp /var/tmp /dev/shm /home -xdev -type f -perm /6000 2>/dev/null | head -n 200"
+        )
+        suid_timeout = 35
+    else:
+        suid_cmd = (
+            "find /usr/bin /usr/sbin /usr/local/bin /tmp /var/tmp -maxdepth 3 -xdev -type f -perm -4000 2>/dev/null | head -n 100"
+        )
+        suid_timeout = 12
+    suid_res = executor.run(suid_cmd, timeout=suid_timeout)
     risky_suid: list[str] = []
     for path in suid_res.stdout.splitlines():
         p = path.strip()
         if not p:
             continue
         base = p.rsplit("/", 1)[-1]
-        if base in DANGEROUS_GTFOBIN_SUID or p.startswith(("/tmp/", "/var/tmp/", "/usr/local/")):
+        if base in DANGEROUS_GTFOBIN_SUID or p.startswith(("/tmp/", "/var/tmp/", "/dev/shm/", "/home/", "/usr/local/")):
             risky_suid.append(p)
     if risky_suid:
         cmds = [f"chmod u-s {shlex.quote(p)}" for p in risky_suid[:10]]
@@ -470,12 +501,17 @@ def _check_persistence_and_runtime(executor: CommandExecutor) -> list[Finding]:
     return findings
 
 
-def collect_hygiene_and_persistence_findings(executor: CommandExecutor, os_info: OSInfo) -> list[Finding]:
+def collect_hygiene_and_persistence_findings(
+    executor: CommandExecutor,
+    os_info: OSInfo,
+    *,
+    deep_scan: bool = False,
+) -> list[Finding]:
     """Run all workstation/developer security hygiene and persistence checks (read-only, zero secrets stored)."""
     _ = os_info
     findings: list[Finding] = []
     findings.extend(_check_ssh_private_keys(executor))
-    findings.extend(_check_exposed_credential_files(executor))
-    findings.extend(_check_shell_history_leaks(executor))
-    findings.extend(_check_persistence_and_runtime(executor))
+    findings.extend(_check_exposed_credential_files(executor, deep_scan=deep_scan))
+    findings.extend(_check_shell_history_leaks(executor, deep_scan=deep_scan))
+    findings.extend(_check_persistence_and_runtime(executor, deep_scan=deep_scan))
     return findings

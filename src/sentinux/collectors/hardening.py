@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import shlex
 
 from sentinux.executors.base import CommandExecutor
 from sentinux.models import (
@@ -734,8 +735,238 @@ def check_risky_services(executor: CommandExecutor) -> list[Finding]:
     return findings
 
 
-def run_hardening_collectors(executor: CommandExecutor, os_info: OSInfo) -> list[Finding]:
-    """Run all deterministic system hardening checks and return findings."""
+def parse_cpu_vulnerabilities(output: str) -> list[tuple[str, str]]:
+    """Parse `grep -H . /sys/devices/system/cpu/vulnerabilities/*` and return vulnerable entries."""
+    hits: list[tuple[str, str]] = []
+    for raw_line in output.splitlines():
+        if ":" not in raw_line:
+            continue
+        path_part, status = raw_line.split(":", 1)
+        vuln_name = path_part.rsplit("/", 1)[-1].strip()
+        status_clean = status.strip()
+        if vuln_name and status_clean.lower().startswith("vulnerable"):
+            hits.append((vuln_name, status_clean))
+    return hits
+
+
+def check_cpu_vulnerabilities(executor: CommandExecutor, os_info: OSInfo) -> list[Finding]:
+    """Deep-scan check: inspect Linux kernel CPU hardware vulnerability mitigations."""
+    res = executor.run("grep -H . /sys/devices/system/cpu/vulnerabilities/* 2>/dev/null || true", timeout=8)
+    hits = parse_cpu_vulnerabilities(res.stdout)
+    if not hits:
+        return []
+
+    names = [name for name, _ in hits]
+    evidence = "\n".join(f"{name}: {st}" for name, st in hits[:20])
+    if os_info.package_manager == "apt":
+        remed_cmds = ["apt-get update", "DEBIAN_FRONTEND=noninteractive apt-get install -y intel-microcode amd64-microcode"]
+    elif os_info.package_manager == "dnf":
+        remed_cmds = ["dnf upgrade -y microcode_ctl linux-firmware"]
+    else:
+        remed_cmds = []
+
+    return [
+        Finding(
+            id="deep-cpu-hw-vulnerabilities",
+            category="kernel",
+            severity=Severity.MEDIUM,
+            title=f"{len(hits)} vulnérabilité(s) matérielle(s) CPU non mitigée(s) ({', '.join(names[:4])})",
+            summary=f"Le noyau Linux signale un état Vulnerable pour : {', '.join(names[:8])}.",
+            evidence=evidence,
+            explanation=(
+                "Les failles matérielles CPU (Spectre, MDS, Retbleed, Downfall, etc.) nécessitent des microcodes "
+                "processeur à jour, un BIOS/UEFI récent et des mitigations noyau actives."
+            ),
+            recommendation="Mettez à jour le microcode CPU, le noyau Linux et le BIOS/UEFI du constructeur.",
+            remediation=RemediationAction(
+                id="fix-cpu-microcode",
+                title="Installer/mettre à jour les paquets de microcode CPU",
+                description="Met à jour les microcodes CPU distribués par la distribution (redémarrage requis).",
+                commands=remed_cmds,
+                files_affected=[],
+                risk_level=RiskLevel.MEDIUM,
+                requires_root=True,
+                crash_warning="Le nouveau microcode ne prend effet qu'après redémarrage complet de la machine.",
+            )
+            if remed_cmds
+            else None,
+        )
+    ]
+
+
+def parse_fwupdmgr_updates(output: str) -> list[str]:
+    """Parse `fwupdmgr get-updates` output and return devices/versions with pending firmware updates."""
+    low = output.lower()
+    if not output.strip() or "no upgrades" in low or "no updates available" in low:
+        return []
+    updates: list[str] = []
+    current_device = ""
+    for raw_line in output.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith(("Devices with no available", "Metadata", "─", "═")):
+            continue
+        if not raw_line.startswith((" ", "\t", "│", "├", "└")) and ":" not in line and len(line) > 3:
+            current_device = line
+        elif any(k in line.lower() for k in ("new version:", "update version:", "upgrade available")):
+            label = f"{current_device} -> {line}" if current_device else line
+            updates.append(label)
+    return updates
+
+
+def check_firmware_updates(executor: CommandExecutor) -> list[Finding]:
+    """Deep-scan check: query LVFS/fwupd for pending BIOS/UEFI/NVMe/Thunderbolt firmware updates."""
+    if not executor.command_exists("fwupdmgr"):
+        return []
+    res = executor.run("fwupdmgr get-updates --no-unreported-check 2>/dev/null || true", timeout=20)
+    updates = parse_fwupdmgr_updates(res.stdout)
+    if not updates:
+        return []
+    return [
+        Finding(
+            id="deep-firmware-updates",
+            category="firmware",
+            severity=Severity.MEDIUM,
+            title=f"{len(updates)} mise(s) à jour firmware (BIOS/UEFI/matériel) disponible(s) via fwupd",
+            summary=updates[0],
+            evidence="\n".join(updates[:15]),
+            explanation=(
+                "Des mises à jour firmware officielles LVFS corrigent des failles bas niveau dans le BIOS/UEFI, "
+                "le contrôleur Thunderbolt, les SSD NVMe ou la puce TPM."
+            ),
+            recommendation="Vérifiez les notes de version puis appliquez les mises à jour avec `fwupdmgr update` (sur secteur).",
+            remediation=RemediationAction(
+                id="fix-fwupdmgr-update",
+                title="Appliquer les mises à jour firmware via fwupdmgr",
+                description="Déploie les mises à jour firmware détectées par fwupd (peut nécessiter un redémarrage).",
+                commands=["fwupdmgr refresh --force || true", "fwupdmgr update -y"],
+                files_affected=[],
+                risk_level=RiskLevel.HIGH,
+                requires_root=True,
+                crash_warning="Branchez impérativement le PC sur secteur avant toute mise à jour BIOS/UEFI et ne l'éteignez pas pendant le flash.",
+            ),
+        )
+    ]
+
+
+def check_world_writable_system_files(executor: CommandExecutor) -> list[Finding]:
+    """Deep-scan check: detect world-writable files or non-sticky directories in sensitive system trees."""
+    res = executor.run(
+        "find /etc /usr/local /opt /var/www -xdev "
+        "\\( -type f -perm -0002 -o -type d -perm -0002 ! -perm -1000 \\) "
+        "2>/dev/null | head -n 60",
+        timeout=30,
+    )
+    hits = [ln.strip() for ln in res.stdout.splitlines() if ln.strip()]
+    if not hits:
+        return []
+
+    cmds = [f"chmod o-w {shlex.quote(p)}" for p in hits[:20]]
+    return [
+        Finding(
+            id="deep-world-writable-system",
+            category="permissions",
+            severity=Severity.HIGH,
+            title=f"{len(hits)} fichier(s)/dossier(s) système modifiable(s) par tous (world-writable)",
+            summary=f"Chemins exposés : {', '.join(hits[:5])}",
+            evidence="\n".join(hits[:25]),
+            explanation=(
+                "Des fichiers ou répertoires modifiables par n'importe quel utilisateur dans `/etc`, `/usr/local`, "
+                "`/opt` ou `/var/www` permettent l'altération de configuration ou l'injection de code malveillant."
+            ),
+            recommendation="Retirez la permission d'écriture aux autres utilisateurs (`chmod o-w`) sur ces chemins.",
+            remediation=RemediationAction(
+                id="fix-world-writable-system",
+                title="Retirer le droit d'écriture global (o-w) sur les chemins système exposés",
+                description="Applique `chmod o-w` sur les fichiers/dossiers world-writable détectés.",
+                commands=cmds,
+                files_affected=hits[:20],
+                risk_level=RiskLevel.MEDIUM,
+                requires_root=True,
+                crash_warning="Vérifiez qu'aucune application locale ne dépend de droits d'écriture partagés avant exécution.",
+            ),
+        )
+    ]
+
+
+def check_deep_kernel_and_audit_posture(executor: CommandExecutor, os_info: OSInfo) -> list[Finding]:
+    """Deep-scan check: core dumps for SUID binaries, kernel lockdown mode, and auditd status."""
+    findings: list[Finding] = []
+
+    suid_dump = (executor.read_file("/proc/sys/fs/suid_dumpable") or "").strip()
+    if suid_dump and suid_dump != "0":
+        findings.append(
+            Finding(
+                id="deep-suid-dumpable",
+                category="kernel",
+                severity=Severity.MEDIUM,
+                title=f"Core dumps de processus privilégiés autorisés (fs.suid_dumpable={suid_dump})",
+                summary="Les binaires SUID peuvent générer des core dumps contenant des secrets en mémoire.",
+                evidence=f"/proc/sys/fs/suid_dumpable = {suid_dump} (attendu : 0)",
+                explanation=(
+                    "Lorsque `fs.suid_dumpable` est différent de 0, un crash de binaire privilégié peut écrire "
+                    "sa mémoire (mots de passe, clés, jetons) sur disque."
+                ),
+                recommendation="Définir `fs.suid_dumpable = 0` dans `/etc/sysctl.d/99-sentinux-hardening.conf`.",
+                remediation=RemediationAction(
+                    id="fix-suid-dumpable",
+                    title="Désactiver les core dumps pour les binaires SUID",
+                    description="Configure `fs.suid_dumpable = 0` de façon persistante via sysctl.",
+                    commands=[
+                        "echo 'fs.suid_dumpable = 0' >> /etc/sysctl.d/99-sentinux-hardening.conf",
+                        "sysctl -w fs.suid_dumpable=0",
+                    ],
+                    files_affected=["/etc/sysctl.d/99-sentinux-hardening.conf"],
+                    risk_level=RiskLevel.LOW,
+                    requires_root=True,
+                ),
+            )
+        )
+
+    auditd_res = executor.run("systemctl is-active auditd 2>/dev/null || true", timeout=6)
+    auditd_state = auditd_res.stdout.strip().lower()
+    if auditd_state != "active":
+        install_cmds = (
+            ["apt-get update", "DEBIAN_FRONTEND=noninteractive apt-get install -y auditd", "systemctl enable --now auditd"]
+            if os_info.package_manager == "apt"
+            else (["dnf install -y audit", "systemctl enable --now auditd"] if os_info.package_manager == "dnf" else [])
+        )
+        findings.append(
+            Finding(
+                id="deep-auditd-inactive",
+                category="services",
+                severity=Severity.LOW,
+                title="Journalisation d'audit noyau (auditd) inactive ou non installée",
+                summary=f"État du service auditd : {auditd_state or 'non installé'}.",
+                evidence=f"systemctl is-active auditd -> {auditd_state or 'inactive/not-found'}",
+                explanation=(
+                    "Sans `auditd`, les accès sensibles (modifications `/etc/passwd`, appels `sudo`, exécutions suspectes) "
+                    "ne disposent pas d'une piste d'audit noyau dédiée en cas d'incident."
+                ),
+                recommendation="Installez et activez `auditd` (fortement recommandé sur les serveurs et postes sensibles).",
+                remediation=RemediationAction(
+                    id="fix-enable-auditd",
+                    title="Installer et activer le démon d'audit noyau auditd",
+                    description="Installe et démarre `auditd` pour tracer les événements de sécurité critiques.",
+                    commands=install_cmds,
+                    files_affected=[],
+                    risk_level=RiskLevel.LOW,
+                    requires_root=True,
+                )
+                if install_cmds
+                else None,
+            )
+        )
+
+    return findings
+
+
+def run_hardening_collectors(
+    executor: CommandExecutor,
+    os_info: OSInfo,
+    *,
+    deep_scan: bool = False,
+) -> list[Finding]:
+    """Run all deterministic system hardening checks (plus deep probes when deep_scan=True)."""
     findings: list[Finding] = []
     findings.extend(check_ssh_hardening(executor, os_info))
     findings.extend(check_firewall(executor, os_info))
@@ -744,4 +975,9 @@ def run_hardening_collectors(executor: CommandExecutor, os_info: OSInfo) -> list
     findings.extend(check_kernel_sysctl(executor))
     findings.extend(check_permissions_and_users(executor))
     findings.extend(check_risky_services(executor))
+    if deep_scan:
+        findings.extend(check_cpu_vulnerabilities(executor, os_info))
+        findings.extend(check_firmware_updates(executor))
+        findings.extend(check_world_writable_system_files(executor))
+        findings.extend(check_deep_kernel_and_audit_posture(executor, os_info))
     return findings

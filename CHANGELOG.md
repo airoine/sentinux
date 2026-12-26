@@ -4,6 +4,20 @@ All notable changes to **Sentinux** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.3.0] - 2026-12-26
+
+### Added
+- **Transparent Command Execution Audit Log (`executors/base.py`, `sentinux log`, GTK 4 *Command Log* view)**:
+  - Wraps every audit executor (`LocalExecutor`, `SSHExecutor`) in a transparent `RecordingExecutor` that records every executed shell command, file inspection, existence test, and OSV.dev API batch — along with its phase, duration (ms), line count, `sudo` flag, and status (`ok`, `empty`, `denied`, `error`, `timeout`).
+  - Recognizes localized permission-denied messages (EN, FR, ES, DE) and clearly explains which checks require `sudo`.
+  - **Zero secret recording**: never stores `sudo`/SSH passwords, API keys, or raw `stdout`; defensively strips inline secrets and is strictly excluded from all AI payloads.
+  - Accessible via the new **Command Log** view in the GTK 4 desktop app (KPIs, OSV package coverage pill, status filters, live search, 1-click copy), `sentinux log [latest|ID]` (with `--phase`, `--status`, `--search`, `--json`), `sentinux audit --show-commands`, `sentinux show --commands`, and exported Markdown reports.
+- **Optional Deep Scan Mode (`--deep` / `--deep-scan`, `watch-run --deep`, GTK 4 toggle)**:
+  - **100% installed package CVE lookup**: queries **OSV.dev** across every installed APT/DNF package in paginated batches of 200 (instead of capping at 60 prioritized packages in Standard mode).
+  - **System file integrity verification**: runs `dpkg --verify` (Ubuntu/Debian) or `rpm -Va` (Fedora) to flag modified system binaries and libraries while ignoring normal admin config edits.
+  - **Deep hardening & hardware probes**: inspects Linux kernel CPU hardware vulnerability mitigations (`/sys/devices/system/cpu/vulnerabilities/*`), pending BIOS/UEFI/device firmware updates via `fwupdmgr`, world-writable system files/directories (`/etc`, `/usr/local`, `/opt`, `/var/www`), `fs.suid_dumpable`, and `auditd` status.
+  - **Extended workstation hygiene & persistence**: expands `.env`/`.pem`/`.key` permission scanning to depth 5 (skipping caches/venvs), inspects 5,000 shell history lines locally (counts only, zero values recorded), audits system cron & `/etc/systemd/system` units, and runs an extended SUID/SGID sweep.
+
 ## [1.2.0] - 2026-12-26
 
 ### Added

@@ -2,8 +2,39 @@
 
 from __future__ import annotations
 
+import os
+import re
+import time
 from abc import ABC, abstractmethod
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import UTC, datetime
+
+from sentinux.models import CommandLogEntry
+
+_CMD_SECRET_RE = re.compile(
+    r"(?i)(password|passwd|token|api[_-]?key|secret|authorization)\s*[:=]\s*(['\"]?)[^\s'\"]+\2"
+)
+
+_PRIVILEGED_PATHS = (
+    "/etc/shadow",
+    "/etc/gshadow",
+    "/etc/sudoers",
+    "/etc/ufw",
+    "/var/spool/cron",
+    "/root/",
+)
+
+
+def sanitize_logged_command(text: str) -> str:
+    """Defensively strip any inline secret assignments before persisting a command log entry."""
+    cleaned = _CMD_SECRET_RE.sub(r"\1=[REDACTED]", text)
+    # Collapse newlines/excess spaces for readable single-line command display
+    cleaned = " ".join(cleaned.splitlines()).strip()
+    if len(cleaned) > 400:
+        cleaned = cleaned[:397] + "..."
+    return cleaned
 
 
 @dataclass
@@ -54,6 +85,20 @@ class CommandExecutor(ABC):
         res = self.run(f"command -v {binary}", timeout=5)
         return res.ok and bool(res.stdout.strip())
 
+    def record_external_event(
+        self,
+        *,
+        kind: str,
+        command: str,
+        duration_ms: int = 0,
+        status: str = "ok",
+        output_lines: int = 0,
+        note: str = "",
+        phase: str | None = None,
+    ) -> None:
+        """Optional hook for non-shell probes (e.g. OSV.dev API batches)."""
+        _ = (kind, command, duration_ms, status, output_lines, note, phase)
+
     def close(self) -> None:  # noqa: B027
         """Release any underlying transport resources (optional hook for subclasses)."""
 
@@ -62,3 +107,211 @@ class CommandExecutor(ABC):
 
     def __exit__(self, exc_type, exc, tb) -> None:
         self.close()
+
+
+class RecordingExecutor(CommandExecutor):
+    """Transparent audit-log wrapper around any CommandExecutor (local, SSH, or mock).
+
+    Records every executed command, file read, existence check, and external API call
+    along with its phase, duration, exit code, line count, and status — without EVER
+    storing passwords, API keys, or raw stdout contents.
+    """
+
+    def __init__(self, inner: CommandExecutor, *, default_sudo: bool = False) -> None:
+        self._inner = inner
+        self._default_sudo = default_sudo or bool(getattr(inner, "_default_sudo", False))
+        if not self._default_sudo and hasattr(inner, "_target"):
+            self._default_sudo = bool(getattr(inner._target, "use_sudo", False))
+        self._phase = "init"
+        self.entries: list[CommandLogEntry] = []
+
+    @property
+    def is_remote(self) -> bool:
+        return self._inner.is_remote
+
+    @property
+    def label(self) -> str:
+        return self._inner.label
+
+    def set_phase(self, phase: str) -> None:
+        self._phase = phase
+
+    @contextmanager
+    def phase(self, name: str) -> Iterator[None]:
+        prev = self._phase
+        self._phase = name
+        try:
+            yield
+        finally:
+            self._phase = prev
+
+    def _append(
+        self,
+        *,
+        kind: str,
+        command: str,
+        use_sudo: bool,
+        returncode: int,
+        duration_ms: int,
+        output_lines: int,
+        status: str,
+        note: str = "",
+        phase: str | None = None,
+    ) -> None:
+        self.entries.append(
+            CommandLogEntry(
+                index=len(self.entries) + 1,
+                phase=phase or self._phase,
+                kind=kind,
+                command=sanitize_logged_command(command),
+                use_sudo=use_sudo,
+                returncode=returncode,
+                duration_ms=max(0, duration_ms),
+                output_lines=max(0, output_lines),
+                status=status,
+                note=sanitize_logged_command(note) if note else "",
+                timestamp=datetime.now(UTC).isoformat(),
+            )
+        )
+
+    def run(
+        self,
+        command: str,
+        *,
+        timeout: int = 30,
+        use_sudo: bool = False,
+    ) -> CommandResult:
+        elevated = use_sudo or self._default_sudo
+        t0 = time.perf_counter()
+        res = self._inner.run(command, timeout=timeout, use_sudo=use_sudo)
+        dur_ms = int((time.perf_counter() - t0) * 1000)
+
+        out_lines = len(res.stdout.splitlines()) if res.stdout else 0
+        err_low = (res.stderr or "").lower()
+        note = ""
+        if res.returncode == 124:
+            status = "timeout"
+            note = f"Timeout ({timeout}s)"
+        elif any(
+            marker in err_low
+            for marker in (
+                "permission denied",
+                "operation not permitted",
+                "a password is required",
+                "must be root",
+                "need to be root",
+                "you need to be root",
+                "permission non accordée",
+                "opération non permise",
+                "vous devez être root",
+                "superutilisateur",
+                "mot de passe est requis",
+                "permiso denegado",
+                "debe ser root",
+                "keine berechtigung",
+                "muss root sein",
+            )
+        ):
+            status = "denied"
+            note = "Permission denied (sudo required)"
+        elif res.returncode != 0:
+            status = "error"
+            first_err = next((ln.strip() for ln in (res.stderr or "").splitlines() if ln.strip()), "")
+            note = first_err[:140]
+        elif out_lines == 0:
+            status = "empty"
+        else:
+            status = "ok"
+
+        self._append(
+            kind="command",
+            command=command,
+            use_sudo=elevated,
+            returncode=res.returncode,
+            duration_ms=dur_ms,
+            output_lines=out_lines,
+            status=status,
+            note=note,
+        )
+        return res
+
+    def read_file(self, path: str, *, use_sudo: bool = False) -> str | None:
+        elevated = use_sudo or self._default_sudo
+        t0 = time.perf_counter()
+        content = self._inner.read_file(path, use_sudo=use_sudo)
+        dur_ms = int((time.perf_counter() - t0) * 1000)
+
+        if content is not None:
+            out_lines = len(content.splitlines())
+            status = "ok" if out_lines > 0 else "empty"
+            rc = 0
+            note = ""
+        else:
+            out_lines = 0
+            rc = -1
+            is_denied = False
+            if not self.is_remote:
+                try:
+                    if os.path.lexists(path) and not os.access(path, os.R_OK):
+                        is_denied = True
+                except OSError:
+                    pass
+            elif not elevated and any(path.startswith(p) for p in _PRIVILEGED_PATHS):
+                is_denied = True
+            status = "denied" if is_denied else "empty"
+            note = "Permission denied (sudo required)" if is_denied else "File not present"
+
+        self._append(
+            kind="read_file",
+            command=f"read {path}",
+            use_sudo=elevated,
+            returncode=rc,
+            duration_ms=dur_ms,
+            output_lines=out_lines,
+            status=status,
+            note=note,
+        )
+        return content
+
+    def file_exists(self, path: str, *, use_sudo: bool = False) -> bool:
+        elevated = use_sudo or self._default_sudo
+        t0 = time.perf_counter()
+        exists = self._inner.file_exists(path, use_sudo=use_sudo)
+        dur_ms = int((time.perf_counter() - t0) * 1000)
+        self._append(
+            kind="file_exists",
+            command=f"test -e {path}",
+            use_sudo=elevated,
+            returncode=0 if exists else 1,
+            duration_ms=dur_ms,
+            output_lines=0,
+            status="ok" if exists else "empty",
+            note="exists" if exists else "not found",
+        )
+        return exists
+
+    def record_external_event(
+        self,
+        *,
+        kind: str,
+        command: str,
+        duration_ms: int = 0,
+        status: str = "ok",
+        output_lines: int = 0,
+        note: str = "",
+        phase: str | None = None,
+    ) -> None:
+        self._append(
+            kind=kind,
+            command=command,
+            use_sudo=False,
+            returncode=0 if status in ("ok", "empty") else 1,
+            duration_ms=duration_ms,
+            output_lines=output_lines,
+            status=status,
+            note=note,
+            phase=phase,
+        )
+
+    def close(self) -> None:
+        self._inner.close()

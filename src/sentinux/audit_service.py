@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from collections.abc import Callable
 from pathlib import Path
 
@@ -16,7 +17,7 @@ from sentinux.collectors.packages import collect_package_audit
 from sentinux.config import get_reports_dir
 from sentinux.diff_engine import compute_audit_diff
 from sentinux.executors import create_executor
-from sentinux.executors.base import CommandExecutor
+from sentinux.executors.base import CommandExecutor, RecordingExecutor
 from sentinux.known_findings import (
     apply_known_findings,
     mark_finding_known,
@@ -114,10 +115,16 @@ def find_previous_report(target_label: str, *, exclude_report_id: str = "") -> A
 
 def export_report_markdown(report: AuditReport) -> str:
     """Render an AuditReport as a clean Markdown security report."""
+    mode_label = "Approfondi (Deep Scan)" if report.deep_scan else "Standard"
+    dur_label = f"{report.scan_duration_seconds:.1f}s" if report.scan_duration_seconds else "n/a"
+    pkg_tot = report.metadata.get("packages_total")
+    pkg_chk = report.metadata.get("packages_osv_checked")
+    pkg_cov = f" | **Paquets OSV.dev vérifiés** : {pkg_chk}/{pkg_tot}" if pkg_tot is not None and pkg_chk is not None else ""
     lines = [
         f"# Rapport d'audit de sécurité Sentinux — `{report.target_label}`",
         "",
         f"- **Date** : {report.created_at}",
+        f"- **Mode d'analyse** : **{mode_label}** (durée : `{dur_label}` · {len(report.command_log)} sonde(s)/commande(s) exécutée(s)){pkg_cov}",
         f"- **Système** : {report.os_info.distro_name} (noyau `{report.os_info.kernel}`, `{report.os_info.arch}`)",
         f"- **Score de sécurité** : **{report.security_score}/100** (Note **{report.risk_grade}**)",
         f"- **Gestionnaire paquets / Pare-feu / MAC** : `{report.os_info.package_manager}` / `{report.os_info.firewall_tool}` / `{report.os_info.mac_system}`",
@@ -210,6 +217,28 @@ def export_report_markdown(report: AuditReport) -> str:
             ]
         )
 
+    if report.command_log:
+        ok_n = sum(1 for c in report.command_log if c.status == "ok")
+        empty_n = sum(1 for c in report.command_log if c.status == "empty")
+        denied_n = sum(1 for c in report.command_log if c.status == "denied")
+        err_n = sum(1 for c in report.command_log if c.status in ("error", "timeout"))
+        lines.extend(
+            [
+                f"## Journal des commandes lancées ({len(report.command_log)})",
+                f"*OK : {ok_n} · Vides : {empty_n} · Accès refusé (sudo requis) : {denied_n} · Erreurs/Timeouts : {err_n}*",
+                "",
+                "| # | Phase | Type | Sudo | Statut | Durée | Commande / Sonde |",
+                "|---|-------|------|------|--------|-------|------------------|",
+            ]
+        )
+        for entry in report.command_log:
+            safe_cmd = entry.command.replace("|", "\\|").replace("`", "'")
+            lines.append(
+                f"| {entry.index} | `{entry.phase}` | `{entry.kind}` | "
+                f"{'oui' if entry.use_sudo else 'non'} | `{entry.status}` | {entry.duration_ms} ms | `{safe_cmd}` |"
+            )
+        lines.append("")
+
     return "\n".join(lines)
 
 
@@ -233,17 +262,24 @@ def run_full_audit(
             progress_callback(step, pct)
 
     owned_executor = executor is None
-    exec_obj = executor or create_executor(target)
+    raw_exec = executor or create_executor(target)
+    recorder = raw_exec if isinstance(raw_exec, RecordingExecutor) else RecordingExecutor(
+        raw_exec, default_sudo=target.use_sudo
+    )
+    t_start = time.perf_counter()
 
     try:
-        _emit("Détection du système Linux et des caractéristiques matérielles...", 12)
-        os_info = detect_os(exec_obj)
-        hardware_info = collect_hardware_info(exec_obj)
+        _emit("Détection du système Linux et des caractéristiques matérielles...", 10)
+        with recorder.phase("os_detect"):
+            os_info = detect_os(recorder)
+        with recorder.phase("hardware"):
+            hardware_info = collect_hardware_info(recorder)
 
         warnings: list[str] = [AUDIT_RISK_WARNING_FR]
         findings: list[Finding] = []
         vulnerabilities = []
         network_result = None
+        pkg_stats: dict[str, int] = {}
 
         if not os_info.is_root and not target.use_sudo:
             warnings.append(
@@ -253,54 +289,90 @@ def run_full_audit(
             )
 
         if options.include_hardening:
-            _emit("Analyse de la configuration système (SSH, pare-feu, noyau, permissions, services)...", 24)
-            findings.extend(run_hardening_collectors(exec_obj, os_info))
+            step_lbl = (
+                "Analyse approfondie système (SSH, pare-feu, noyau, CPU, firmware, permissions, services)..."
+                if options.deep_scan
+                else "Analyse de la configuration système (SSH, pare-feu, noyau, permissions, services)..."
+            )
+            _emit(step_lbl, 24)
+            with recorder.phase("hardening"):
+                findings.extend(run_hardening_collectors(recorder, os_info, deep_scan=options.deep_scan))
 
         if options.include_containers:
             _emit("Audit des conteneurs Docker/Podman et sandboxes Flatpak/Snap...", 38)
-            findings.extend(collect_container_and_sandbox_findings(exec_obj, os_info))
+            with recorder.phase("containers"):
+                findings.extend(collect_container_and_sandbox_findings(recorder, os_info))
 
         if options.include_hygiene:
-            _emit("Analyse hygiène poste/dev (clés SSH, secrets exposés, persistance, SUID)...", 50)
-            findings.extend(collect_hygiene_and_persistence_findings(exec_obj, os_info))
+            hyg_lbl = (
+                "Analyse approfondie hygiène poste/dev (clés SSH, .env/.pem/.key, persistance, SUID/SGID)..."
+                if options.deep_scan
+                else "Analyse hygiène poste/dev (clés SSH, secrets exposés, persistance, SUID)..."
+            )
+            _emit(hyg_lbl, 50)
+            with recorder.phase("hygiene"):
+                findings.extend(
+                    collect_hygiene_and_persistence_findings(recorder, os_info, deep_scan=options.deep_scan)
+                )
 
         if options.include_packages:
-            _emit("Analyse des paquets logiciels et des vulnérabilités CVE...", 62)
-            pkg_findings, vulns, pkg_notes = collect_package_audit(
-                exec_obj,
-                os_info,
-                include_cve_lookup=options.include_cve_lookup,
+            pkg_lbl = (
+                "Audit approfondi des paquets (intégrité dpkg/rpm + 100 % des paquets sur OSV.dev)..."
+                if options.deep_scan
+                else "Analyse des paquets logiciels et des vulnérabilités CVE..."
             )
+            _emit(pkg_lbl, 62)
+            with recorder.phase("packages"):
+                pkg_findings, vulns, pkg_notes = collect_package_audit(
+                    recorder,
+                    os_info,
+                    include_cve_lookup=options.include_cve_lookup,
+                    deep_scan=options.deep_scan,
+                    stats_out=pkg_stats,
+                )
             findings.extend(pkg_findings)
             vulnerabilities = vulns
             warnings.extend(pkg_notes)
 
         if options.include_network:
             _emit("Analyse du trafic réseau entrant/sortant et recherche de fuites sensibles...", 76)
-            network_result, net_findings = collect_network_audit(
-                exec_obj,
-                capture_seconds=options.network_capture_seconds,
-            )
+            with recorder.phase("network"):
+                network_result, net_findings = collect_network_audit(
+                    recorder,
+                    capture_seconds=options.network_capture_seconds,
+                )
             findings.extend(net_findings)
 
-        apply_known_findings(findings, exec_obj.label)
+        apply_known_findings(findings, recorder.label)
         findings.sort(key=lambda f: SEVERITY_ORDER.get(f.severity, 99))
         score, grade = compute_security_score(findings)
 
-        previous_report = find_previous_report(exec_obj.label)
+        previous_report = find_previous_report(recorder.label)
+        duration_sec = round(time.perf_counter() - t_start, 2)
+
+        metadata: dict[str, object] = {
+            "deep_scan": options.deep_scan,
+            "commands_total": len(recorder.entries),
+            "commands_denied": sum(1 for e in recorder.entries if e.status == "denied"),
+        }
+        metadata.update(pkg_stats)
 
         report = AuditReport(
-            target_label=exec_obj.label,
+            target_label=recorder.label,
             target_mode=target.mode,
             os_info=os_info,
             hardware=hardware_info,
             security_score=score,
             risk_grade=grade,
             risk_acknowledged=options.risk_acknowledged,
+            deep_scan=options.deep_scan,
+            scan_duration_seconds=duration_sec,
             warnings=warnings,
             findings=findings,
             vulnerabilities=vulnerabilities,
             network=network_result,
+            command_log=list(recorder.entries),
+            metadata=metadata,
         )
 
         if previous_report is not None:
@@ -309,6 +381,7 @@ def run_full_audit(
         if options.ask_ai:
             _emit(f"Analyse intelligente via {ai_config.provider.value}...", 88)
             report.ai_summary = analyze_report_with_ai(report, ai_config)
+            report.scan_duration_seconds = round(time.perf_counter() - t_start, 2)
 
         _emit("Sauvegarde du rapport...", 96)
         save_report(report)
@@ -316,7 +389,7 @@ def run_full_audit(
         return report
     finally:
         if owned_executor:
-            exec_obj.close()
+            recorder.close()
 
 
 def _refresh_report_posture(report: AuditReport) -> AuditReport:

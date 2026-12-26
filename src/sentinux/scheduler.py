@@ -323,8 +323,12 @@ def record_watch_run_result(report: AuditReport, status_note: str) -> ScheduleCo
     return cfg
 
 
-def run_scheduled_watch_audit(*, force_notify: bool = False) -> tuple[AuditReport, bool, str]:
-    """Run a lightweight local audit, compute diff vs previous, and trigger desktop notification if needed."""
+def run_scheduled_watch_audit(
+    *,
+    force_notify: bool = False,
+    deep_scan: bool = False,
+) -> tuple[AuditReport, bool, str]:
+    """Run a local audit, compute diff vs previous, and trigger desktop notification if needed."""
     from sentinux.audit_service import run_full_audit
     from sentinux.models import AIConfig, AIProviderType, AuditOptions, TargetConfig, TargetMode
 
@@ -336,6 +340,7 @@ def run_scheduled_watch_audit(*, force_notify: bool = False) -> tuple[AuditRepor
         include_packages=True,
         include_cve_lookup=cfg.include_cve,
         include_network=cfg.include_network,
+        deep_scan=deep_scan,
         network_capture_seconds=0,
         ask_ai=False,
         risk_acknowledged=True,

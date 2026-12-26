@@ -16,8 +16,18 @@ Sentinux runs **locally on your machine with zero web server and zero open HTTP 
   <img src="docs/screenshots/01-dashboard-dark.png" alt="Sentinux GTK 4 Dashboard (Dark Mode)" width="100%" />
 </p>
 
+> [!IMPORTANT]
+> ### Privacy, 100% Local Execution & Zero-Risk Guarantee
+> - **100% Local & Zero Telemetry:** Sentinux runs completely locally on your Linux machine with **zero background daemon, zero analytics/telemetry, zero tracking, zero web server, and zero open HTTP ports**.
+> - **No Sensitive Data Ever Leaves Your PC:** Passwords, SSH private keys, `/etc/shadow` hashes, `.env` files, shell history secrets, and API keys are **never uploaded, shared, or logged**. Every audit check — including workstation/dev hygiene & shell history scanning — executes 100% locally on your machine.
+> - **Zero Risk of Breaking Your System (Strictly Read-Only):** Installing and running Sentinux **never modifies** any file, service, firewall rule, or package on your computer. Every single read-only command executed during an audit is transparently recorded in the built-in **Command Log** (`sentinux log`) so you can verify everything Sentinux ran. Remediation scripts are only generated as `.sh` files for you to inspect and optionally run yourself.
+> - **You Control Every Optional Network Call (100% Offline Air-Gapped Mode Supported):**
+>   - **AI is completely optional:** Run completely offline (`None`), use a **100% local AI** (Ollama / `llama.cpp`), or optionally connect your own cloud API key (stored encrypted in your OS keyring / AES-256-GCM vault, never readable outside Sentinux). Before any cloud AI request, Sentinux's **Fail-Closed Privacy Shield & Strict Cloud Mode** strip all sensitive data and abort the request if any secret pattern remains — verifiable anytime via `sentinux privacy-check`.
+>   - **CVE lookup is optional & anonymous:** Querying the public **OSV.dev** database sends only generic distro package names & versions (zero host/user data) and can be disabled anytime (`--no-cve` or uncheck in the GUI) for a **100% offline, zero-Internet audit**.
+> - **100% Open Source (GPLv3):** Every single line of code is public, auditable, and verifiable.
+
 > [!CAUTION]
-> **System safety notice:** Sentinux is **strictly read-only** — it never alters files, services, or packages on your machine. However, deep inspection probes (network capture, privileged reads) interact with the system, and **manually executing generated Bash remediation scripts** (SSH, firewall, `sysctl`, package upgrades) can disrupt services, lock out remote SSH access, or destabilize a host. Always create a backup/snapshot first (e.g., Timeshift or VM snapshot), review every line of a generated script, and run `sudo bash <script>.sh --dry-run` before applying changes.
+> **Manual remediation scripts notice:** While Sentinux itself is **strictly read-only** and cannot break your machine, **manually executing generated Bash remediation scripts** (SSH, firewall, `sysctl`, package upgrades) can disrupt services, lock out remote SSH access, or destabilize a host. Always create a backup/snapshot first (e.g., Timeshift or VM snapshot), review every line of a generated script, and run `sudo bash <script>.sh --dry-run` before applying changes.
 
 ---
 
@@ -32,6 +42,7 @@ Full guides and visual walkthroughs are available in the **[Sentinux GitHub Wiki
 - [Read-Only Bash Remediation Scripts](https://github.com/airoine/sentinux/wiki/Read-Only-Remediation-Scripts)
 - [Network Leak & Hardware Audits](https://github.com/airoine/sentinux/wiki/Network-and-Hardware-Audit)
 - [Containers, Dev Hygiene & Continuous Monitoring](https://github.com/airoine/sentinux/wiki/Containers-Hygiene-and-Monitoring)
+- [Deep Scan & Transparent Command Log](https://github.com/airoine/sentinux/wiki/Deep-Scan-and-Command-Log)
 - [Known Findings Triage & History](https://github.com/airoine/sentinux/wiki/Known-Findings-Triage)
 
 ---
@@ -39,6 +50,13 @@ Full guides and visual walkthroughs are available in the **[Sentinux GitHub Wiki
 ## Key Features
 
 - **Strictly Read-Only — Auditable Bash Fix Scripts**: Sentinux never modifies your OS. Select one or multiple findings and let the configured AI (or built-in offline templates) generate a commented, safety-checked `.sh` script with built-in config backups (`/var/backups/sentinux-*`) and `--dry-run` simulation so the administrator stays in full control.
+- **Full Transparency — Built-In Command Execution Log (`sentinux log` + GTK 4 *Command Log* View)**:
+  - Records every read-only shell command, file read, existence check, and optional OSV.dev API batch run during an audit — with phase, execution time (ms), line count, `sudo` flag, and status (`OK`, `EMPTY`, `DENIED`, `ERROR`, `TIMEOUT`).
+  - Clearly highlights any probes skipped for lack of `sudo` (including localized EN/FR/ES/DE error messages), never stores passwords or raw `stdout`, and is never transmitted to AI providers.
+- **Optional Deep Scan Mode (`--deep` / GTK 4 Toggle)**:
+  - **100% installed package CVE check** via paginated **OSV.dev** batches (instead of the fast 60 priority-package cap in Standard mode).
+  - **System file integrity verification** (`dpkg --verify` on Ubuntu/Debian, `rpm -Va` on Fedora) to detect tampered system binaries and libraries while ignoring normal config file edits.
+  - **Deep hardening & hardware probes**: CPU hardware vulnerability mitigations (`/sys/devices/system/cpu/vulnerabilities/*`), pending BIOS/UEFI/device firmware updates (`fwupdmgr`), world-writable system paths (`/etc`, `/usr/local`, `/opt`, `/var/www`), `fs.suid_dumpable`, `auditd` status, and extended SUID/SGID, `.env`/`.pem`/`.key`, and system persistence scans.
 - **Multi-Distro Hardening & CVE Auditing (Local & Agentless SSH)**:
   - **Ubuntu / Debian**: `apt`, `dpkg`, `ufw`, `AppArmor`, `unattended-upgrades`.
   - **Fedora**: `dnf`, `rpm`, `firewalld`, `SELinux`, `dnf-automatic`.
@@ -79,13 +97,17 @@ Full guides and visual walkthroughs are available in the **[Sentinux GitHub Wiki
 | :---: | :---: |
 | ![Hardware Specs](docs/screenshots/05-hardware-specs.png) | ![Network & Leaks](docs/screenshots/06-network-leaks.png) |
 
-| Continuous Monitoring (`systemd --user`) & Baseline Diff | AI Privacy Inspector & History |
+| Continuous Monitoring (`systemd --user`) & Baseline Diff | Transparent Audit Command Log |
 | :---: | :---: |
-| ![Continuous Monitoring & Diff](docs/screenshots/10-monitoring-diff.png) | ![AI Privacy Inspector](docs/screenshots/08-privacy-inspector.png) |
+| ![Continuous Monitoring & Diff](docs/screenshots/10-monitoring-diff.png) | ![Audit Command Log](docs/screenshots/11-command-log.png) |
 
-| Known Findings Triage & Audit Trail | Light Theme (GNOME Adwaita Light) |
+| AI Privacy Inspector & History | Known Findings Triage & Audit Trail |
 | :---: | :---: |
-| ![Known Findings](docs/screenshots/07-known-findings.png) | ![Dashboard Light Mode](docs/screenshots/02-dashboard-light.png) |
+| ![AI Privacy Inspector](docs/screenshots/08-privacy-inspector.png) | ![Known Findings](docs/screenshots/07-known-findings.png) |
+
+| Light Theme (GNOME Adwaita Light) |
+| :---: |
+| ![Dashboard Light Mode](docs/screenshots/02-dashboard-light.png) |
 
 ### Server CLI Output
 
@@ -103,16 +125,16 @@ Grab the latest `.deb` or `.rpm` from **[GitHub Releases](https://github.com/air
 
 ```bash
 # Ubuntu / Debian Desktop (CLI + GTK 4 desktop app + menu icon)
-sudo apt install ./sentinux_1.2.0_all.deb
+sudo apt install ./sentinux_1.3.0_all.deb
 
 # Ubuntu / Debian Headless Server (CLI only, no GTK dependencies)
-sudo apt install --no-install-recommends ./sentinux_1.2.0_all.deb
+sudo apt install --no-install-recommends ./sentinux_1.3.0_all.deb
 
 # Fedora Workstation (CLI + GTK 4 desktop app + menu icon)
-sudo dnf install ./sentinux-1.2.0-1.*.noarch.rpm
+sudo dnf install ./sentinux-1.3.0-1.*.noarch.rpm
 
 # Fedora Server (CLI only)
-sudo dnf install --setopt=install_weak_deps=False ./sentinux-1.2.0-1.*.noarch.rpm
+sudo dnf install --setopt=install_weak_deps=False ./sentinux-1.3.0-1.*.noarch.rpm
 ```
 
 ### Option 2 — Build Locally from Source
@@ -123,12 +145,12 @@ cd sentinux
 
 # Debian / Ubuntu .deb
 ./packaging/build-deb.sh
-sudo apt install ./dist/sentinux_1.2.0_all.deb
+sudo apt install ./dist/sentinux_1.3.0_all.deb
 
 # Fedora .rpm
 sudo dnf install rpm-build desktop-file-utils python3-devel
 ./packaging/build-rpm.sh
-sudo dnf install ./dist/sentinux-1.2.0-1.*.noarch.rpm
+sudo dnf install ./dist/sentinux-1.3.0-1.*.noarch.rpm
 ```
 
 ### Option 3 — Universal Installer Script
@@ -155,6 +177,17 @@ sentinux gui
 ### Server & Terminal CLI
 
 ```bash
+# 100% offline, zero-Internet local security audit (no AI, no OSV.dev network calls)
+sentinux audit --ai-provider none --no-cve --accept-risk
+
+# Deep Scan (100% packages on OSV.dev, dpkg/rpm integrity, CPU vulns, firmware, world-writable & SUID/SGID)
+sentinux audit --deep --sudo --ask-sudo-pass --show-commands --ai-provider ollama
+
+# Inspect the full transparent Command Log of any saved audit (filter by phase/status or export JSON)
+sentinux log latest
+sentinux log latest --status denied
+sentinux log latest --phase packages --json
+
 # Local security audit with local Ollama AI + generate a reviewable Bash fix script
 sentinux audit --ai-provider ollama --network-capture 10 --output-script ~/sentinux-fix.sh
 
@@ -164,9 +197,9 @@ sentinux key-set gemini
 # Agentless remote SSH audit on an Ubuntu/Debian/Fedora server (Strict Cloud Mode active)
 sentinux audit --ssh ubuntu@192.168.1.50 --ssh-key ~/.ssh/id_ed25519 --sudo --ask-sudo-pass --ai-provider gemini
 
-# Inspect saved reports with filters, CVEs, network, hardware, and Markdown export
+# Inspect saved reports with filters, CVEs, network, hardware, command log, and Markdown export
 sentinux reports
-sentinux show latest --severity high --search ssh --details
+sentinux show latest --severity high --search ssh --details --commands
 sentinux show latest --all --export-md ~/security-report.md
 
 # Generate or review read-only Bash remediation scripts

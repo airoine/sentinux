@@ -502,6 +502,23 @@ class ScheduleConfig(SerializableModel):
 
 
 @dataclass
+class CommandLogEntry(SerializableModel):
+    """Single executed probe/command recorded for audit transparency (zero secrets stored)."""
+
+    index: int = 0
+    phase: str = ""
+    kind: str = "command"  # command | read_file | file_exists | api
+    command: str = ""
+    use_sudo: bool = False
+    returncode: int = 0
+    duration_ms: int = 0
+    output_lines: int = 0
+    status: str = "ok"  # ok | empty | denied | error | timeout
+    note: str = ""
+    timestamp: str = field(default_factory=lambda: datetime.now(UTC).isoformat())
+
+
+@dataclass
 class AuditOptions(SerializableModel):
     include_packages: bool = True
     include_cve_lookup: bool = True
@@ -509,6 +526,7 @@ class AuditOptions(SerializableModel):
     include_containers: bool = True
     include_hygiene: bool = True
     include_network: bool = True
+    deep_scan: bool = False
     network_capture_seconds: int = 0
     ask_ai: bool = True
     risk_acknowledged: bool = False
@@ -525,12 +543,15 @@ class AuditReport(SerializableModel):
     security_score: int = 100
     risk_grade: str = "A"
     risk_acknowledged: bool = False
+    deep_scan: bool = False
+    scan_duration_seconds: float = 0.0
     warnings: list[str] = field(default_factory=list)
     findings: list[Finding] = field(default_factory=list)
     vulnerabilities: list[PackageVulnerability] = field(default_factory=list)
     network: NetworkAuditResult | None = None
     diff: AuditDiff | None = None
     ai_summary: AISummary | None = None
+    command_log: list[CommandLogEntry] = field(default_factory=list)
     metadata: dict[str, Any] = field(default_factory=dict)
 
 

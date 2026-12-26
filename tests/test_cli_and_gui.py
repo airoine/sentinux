@@ -31,6 +31,7 @@ def test_cli_version_and_help():
     for cmd in (
         "audit",
         "show",
+        "log",
         "reports",
         "network",
         "sysinfo",
@@ -84,6 +85,9 @@ def test_cli_audit_and_subcommands_expose_full_gui_options():
         "--no-packages",
         "--no-cve",
         "--no-network",
+        "--deep",
+        "--deep-scan",
+        "--show-commands",
         "--network-capture",
         "--export-md",
         "--output-script",
@@ -110,6 +114,16 @@ def test_cli_audit_and_subcommands_expose_full_gui_options():
     sys_help = _plain(runner.invoke(cli_app, ["sysinfo", "--help"], env=wide).stdout)
     for flag in ("--ssh-password", "--ask-ssh-pass", "--sudo-password", "--ask-sudo-pass", "--json"):
         assert flag in sys_help, f"Missing {flag} in sysinfo --help"
+
+    show_help = _plain(runner.invoke(cli_app, ["show", "--help"], env=wide).stdout)
+    assert "--commands" in show_help
+
+    log_help = _plain(runner.invoke(cli_app, ["log", "--help"], env=wide).stdout)
+    for flag in ("--phase", "--status", "--search", "--json"):
+        assert flag in log_help, f"Missing {flag} in log --help"
+
+    watch_help = _plain(runner.invoke(cli_app, ["watch-run", "--help"], env=wide).stdout)
+    assert "--deep" in watch_help
 
 
 def test_gui_reports_clear_message_on_headless_server(monkeypatch):
@@ -141,16 +155,30 @@ def test_cli_show_script_show_lang_and_privacy_check(tmp_path: Path):
         executor=ex,
     )
 
-    # show latest with filters, details, all sections, and Markdown export
+    # show latest with filters, details, commands, all sections, and Markdown export
     md_out = tmp_path / "exported.md"
     show_res = runner.invoke(
         cli_app,
-        ["show", "latest", "--severity", "high", "--search", "ssh", "--details", "--cves", "--export-md", str(md_out)],
+        ["show", "latest", "--severity", "high", "--search", "ssh", "--details", "--cves", "--commands", "--export-md", str(md_out)],
     )
     assert show_res.exit_code == 0
     assert "PermitRootLogin" in show_res.stdout or "ssh-permit-root-login" in show_res.stdout
+    assert "Journal des commandes" in show_res.stdout
     assert md_out.is_file()
-    assert "# Rapport d'audit de sécurité Sentinux" in md_out.read_text(encoding="utf-8")
+    md_text = md_out.read_text(encoding="utf-8")
+    assert "# Rapport d'audit de sécurité Sentinux" in md_text
+    assert "## Journal des commandes lancées" in md_text
+
+    # dedicated `sentinux log` command (table + JSON)
+    log_res = runner.invoke(cli_app, ["log", "latest", "--phase", "hardening"])
+    assert log_res.exit_code == 0
+    assert "Journal des commandes lancées" in log_res.stdout
+
+    log_json_res = runner.invoke(cli_app, ["log", "latest", "--json"])
+    assert log_json_res.exit_code == 0
+    log_items = json.loads(log_json_res.stdout)
+    assert isinstance(log_items, list) and len(log_items) >= 5
+    assert all("command" in item and "phase" in item and "status" in item for item in log_items)
 
     # privacy-check using 'latest'
     res = runner.invoke(cli_app, ["privacy-check", "latest", "--ai-provider", "openai"])

@@ -15,7 +15,9 @@
    - En l'absence de trousseau de session (ex. serveur headless), Sentinux bascule sur un **coffre local chiffré AES-256-GCM** (`~/.sentinux/vault.enc`, permissions `0600`, dossier `0700`, dérivation PBKDF2-HMAC-SHA256 à 600 000 itérations liée à l'identifiant machine et à l'UID utilisateur).
    - **Non-divulgation** : aucune commande CLI ni aucun bouton GUI ne réaffiche ou n'exporte une clé enregistrée ; le champ de saisie est vidé immédiatement après enregistrement ; les clés stockées sont automatiquement filtrées de tous les messages d'erreur, logs et prompts IA.
    - *Transparence OS* : sur Linux, tout processus tournant sous votre propre compte utilisateur connecté (ou `root`) dispose des droits de votre session ; verrouillez votre session lorsque vous quittez votre poste.
-6. **Sauvegardes intégrées dans les scripts générés** : chaque script `.sh` généré inclut la fonction `backup_file()` qui copie les fichiers ciblés dans `/var/backups/sentinux-<horodatage>/` avant modification, ainsi qu'un mode simulation `--dry-run`.
+6. **Journal transparent des commandes (`RecordingExecutor` / `sentinux log`)** : chaque commande en lecture seule, lecture de fichier ou requête OSV.dev exécutée pendant un audit (mode Standard ou Approfondi `--deep`) est consignée localement avec sa durée et son statut, **sans jamais enregistrer de mots de passe, de clés API ni de sorties brutes `stdout`**, et sans jamais transmettre ce journal aux IA.
+7. **Zéro télémétrie & mode 100 % hors-ligne** : Sentinux n'envoie aucune télémétrie ni donnée personnelle. En lançant `sentinux audit --ai-provider none --no-cve` (ou avec une IA locale Ollama), **aucune requête Internet n'est émise**.
+8. **Sauvegardes intégrées dans les scripts générés** : chaque script `.sh` généré inclut la fonction `backup_file()` qui copie les fichiers ciblés dans `/var/backups/sentinux-<horodatage>/` avant modification, ainsi qu'un mode simulation `--dry-run`.
 
 ## Signaler une vulnérabilité
 

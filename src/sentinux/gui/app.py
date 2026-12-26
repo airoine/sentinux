@@ -140,6 +140,8 @@ class SentinuxWindow(Gtk.ApplicationWindow):
         self._nav_badges: dict[str, Gtk.Label] = {}
         self._filter_chips: dict[str, Gtk.Button] = {}
         self._active_severity_filter = "all"
+        self._log_filter_chips: dict[str, Gtk.Button] = {}
+        self._active_log_filter = "all"
         self._audit_running = False
         self._available_models: list[str] = []
         self._syncing_provider_dd = False
@@ -165,6 +167,7 @@ class SentinuxWindow(Gtk.ApplicationWindow):
         self._nav_buttons.clear()
         self._nav_badges.clear()
         self._filter_chips.clear()
+        self._log_filter_chips.clear()
         self._finding_checkboxes.clear()
 
         self._build_headerbar()
@@ -191,6 +194,7 @@ class SentinuxWindow(Gtk.ApplicationWindow):
             "packages": self.chk_packages.get_active(),
             "cve": self.chk_cve.get_active(),
             "network": self.chk_network.get_active(),
+            "deep_scan": self.chk_deep_scan.get_active(),
             "capture_idx": self.dd_capture.get_selected(),
             "provider_idx": self.dd_provider.get_selected(),
             "ai_url": self.entry_ai_url.get_text(),
@@ -205,6 +209,7 @@ class SentinuxWindow(Gtk.ApplicationWindow):
             "risk_ack": self.chk_risk_ack.get_active(),
             "prefer_ai_fix": self.chk_prefer_ai_fix.get_active(),
             "search_query": self.search_findings.get_text(),
+            "log_search": self.search_log.get_text(),
         }
 
     def _restore_form_state(self, st: dict) -> None:
@@ -225,6 +230,7 @@ class SentinuxWindow(Gtk.ApplicationWindow):
         self.chk_packages.set_active(st["packages"])
         self.chk_cve.set_active(st["cve"])
         self.chk_network.set_active(st["network"])
+        self.chk_deep_scan.set_active(st.get("deep_scan", False))
         self.dd_capture.set_selected(st["capture_idx"])
         self._syncing_provider_dd = True
         try:
@@ -248,6 +254,7 @@ class SentinuxWindow(Gtk.ApplicationWindow):
         self._update_launch_sensitivity()
         self.chk_prefer_ai_fix.set_active(st["prefer_ai_fix"])
         self.search_findings.set_text(st["search_query"])
+        self.search_log.set_text(st.get("log_search", ""))
 
     def _on_window_key_pressed(self, _ctrl, keyval: int, _keycode: int, _state) -> bool:
         if keyval == Gdk.KEY_F11:
@@ -275,6 +282,7 @@ class SentinuxWindow(Gtk.ApplicationWindow):
         saved_page = self._current_page
         saved_selected = set(self.selected_findings)
         saved_filter = self._active_severity_filter
+        saved_log_filter = self._active_log_filter
         saved_report = self.current_report
 
         self._lang = set_active_language(lang_code, persist=persist)
@@ -284,6 +292,12 @@ class SentinuxWindow(Gtk.ApplicationWindow):
         self._active_severity_filter = saved_filter
         for k, chip in self._filter_chips.items():
             if k == saved_filter:
+                chip.add_css_class("chip-active")
+            else:
+                chip.remove_css_class("chip-active")
+        self._active_log_filter = saved_log_filter
+        for k, chip in self._log_filter_chips.items():
+            if k == saved_log_filter:
                 chip.add_css_class("chip-active")
             else:
                 chip.remove_css_class("chip-active")
@@ -392,6 +406,7 @@ class SentinuxWindow(Gtk.ApplicationWindow):
         self.stack.add_named(self._wrap_scroll(self._build_findings_page()), "findings")
         self.stack.add_named(self._wrap_scroll(self._build_network_page()), "network")
         self.stack.add_named(self._wrap_scroll(self._build_cves_page()), "cves")
+        self.stack.add_named(self._wrap_scroll(self._build_log_page()), "log")
         self.stack.add_named(self._wrap_scroll(self._build_known_page()), "known")
         self.stack.add_named(self._wrap_scroll(self._build_monitoring_page()), "monitoring")
         self.stack.add_named(self._wrap_scroll(self._build_privacy_history_page()), "privacy")
@@ -456,6 +471,7 @@ class SentinuxWindow(Gtk.ApplicationWindow):
             ("findings", "security-high-symbolic", t("nav_findings"), True),
             ("network", "network-transmit-receive-symbolic", t("nav_network"), True),
             ("cves", "package-x-generic-symbolic", t("nav_cves"), True),
+            ("log", "utilities-terminal-symbolic", t("nav_log"), True),
         ]
         for key, icon, text, has_badge in nav_specs:
             btn, badge = make_nav_button(icon, text, show_badge=has_badge)
@@ -554,8 +570,13 @@ class SentinuxWindow(Gtk.ApplicationWindow):
         btn_see_findings = Gtk.Button(label=t("dash_btn_findings"))
         btn_see_findings.add_css_class("btn-secondary")
         btn_see_findings.connect("clicked", lambda *_: self._navigate("findings"))
+        self.btn_dash_log = Gtk.Button(label=t("dash_btn_log", count=0))
+        self.btn_dash_log.add_css_class("btn-ghost")
+        self.btn_dash_log.set_visible(False)
+        self.btn_dash_log.connect("clicked", lambda *_: self._navigate("log"))
         hero_actions.append(btn_new)
         hero_actions.append(btn_see_findings)
+        hero_actions.append(self.btn_dash_log)
 
         hero_info.append(self.dash_title)
         hero_info.append(self.dash_subtitle)
@@ -954,6 +975,13 @@ class SentinuxWindow(Gtk.ApplicationWindow):
         self.chk_packages = make_check_button(t("scan_opt_packages"), active=True)
         self.chk_cve = make_check_button(t("scan_opt_cve"), active=True)
         self.chk_network = make_check_button(t("scan_opt_network"), active=True)
+
+        deep_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        deep_box.add_css_class("card-subtle")
+        self.chk_deep_scan = make_check_button(t("scan_opt_deep"), active=False)
+        deep_box.append(self.chk_deep_scan)
+        deep_box.append(make_label(t("scan_opt_deep_hint"), css_classes=["dim-text"]))
+
         self.dd_capture, _ = make_ellipsized_dropdown([t(k) for _, k in CAPTURE_KEYS])
         self.dd_capture.set_selected(0)
 
@@ -964,6 +992,7 @@ class SentinuxWindow(Gtk.ApplicationWindow):
             self.chk_packages,
             self.chk_cve,
             self.chk_network,
+            deep_box,
             make_label(t("scan_capture_lbl"), css_classes=["dim-text"]),
             self.dd_capture,
         ):
@@ -1203,6 +1232,88 @@ class SentinuxWindow(Gtk.ApplicationWindow):
             make_empty_state("package-x-generic-symbolic", t("cves_empty_title"), t("cves_empty_desc"))
         )
         page.append(self.cves_content_box)
+        return page
+
+    # ── PAGE 5B: Audit Execution Command Log ───────────────────────────────
+
+    def _build_log_page(self) -> Gtk.Widget:
+        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        page.add_css_class("page-container")
+
+        top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        hdr = make_page_header(t("log_title"), t("log_subtitle"))
+        hdr.set_hexpand(True)
+        top.append(hdr)
+
+        actions_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        actions_col.set_valign(Gtk.Align.CENTER)
+        self.btn_copy_log = Gtk.Button(label=t("log_btn_copy"))
+        self.btn_copy_log.add_css_class("btn-secondary")
+        self.btn_copy_log.set_sensitive(False)
+        self.btn_copy_log.connect("clicked", self._on_copy_log)
+        self.lbl_log_copy_status = make_label("", css_classes=["dim-text"])
+        actions_col.append(self.btn_copy_log)
+        actions_col.append(self.lbl_log_copy_status)
+        top.append(actions_col)
+        page.append(top)
+
+        kpi_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        kpi_row.set_homogeneous(True)
+        lc1, self.log_kpi_total = make_kpi_card(t("log_kpi_total"), "--", "kpi-cyan")
+        lc2, self.log_kpi_ok = make_kpi_card(t("log_kpi_ok"), "--", "kpi-green")
+        lc3, self.log_kpi_denied = make_kpi_card(t("log_kpi_denied"), "--", "kpi-orange")
+        lc4, self.log_kpi_duration = make_kpi_card(t("log_kpi_duration"), "--", "kpi-cyan")
+        for c in (lc1, lc2, lc3, lc4):
+            kpi_row.append(c)
+        page.append(kpi_row)
+
+        self.log_meta_pills = Gtk.FlowBox()
+        self.log_meta_pills.set_selection_mode(Gtk.SelectionMode.NONE)
+        self.log_meta_pills.set_row_spacing(6)
+        self.log_meta_pills.set_column_spacing(6)
+        page.append(self.log_meta_pills)
+
+        self.log_denied_banner = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        self.log_denied_banner.add_css_class("card-subtle")
+        self.log_denied_banner.set_visible(False)
+        self.log_denied_lbl = make_label("", css_classes=["warn-text"])
+        self.log_denied_lbl.set_hexpand(True)
+        self.log_denied_banner.append(self.log_denied_lbl)
+        page.append(self.log_denied_banner)
+
+        filter_bar = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        chips_fb = Gtk.FlowBox()
+        chips_fb.set_selection_mode(Gtk.SelectionMode.NONE)
+        chips_fb.set_row_spacing(6)
+        chips_fb.set_column_spacing(6)
+        for key, lbl_key in (
+            ("all", "log_filter_all"),
+            ("ok", "log_filter_ok"),
+            ("empty", "log_filter_empty"),
+            ("denied", "log_filter_denied"),
+            ("error", "log_filter_error"),
+            ("api", "log_filter_api"),
+        ):
+            chip = Gtk.Button(label=t(lbl_key))
+            chip.add_css_class("filter-chip")
+            if key == self._active_log_filter:
+                chip.add_css_class("chip-active")
+            chip.connect("clicked", self._on_log_filter_clicked, key)
+            self._log_filter_chips[key] = chip
+            chips_fb.append(chip)
+        filter_bar.append(chips_fb)
+
+        self.search_log = Gtk.SearchEntry()
+        self.search_log.set_property("placeholder-text", t("log_search_ph"))
+        self.search_log.connect("search-changed", lambda *_: self._apply_log_filter())
+        filter_bar.append(self.search_log)
+        page.append(filter_bar)
+
+        self.log_list_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        self.log_list_box.append(
+            make_empty_state("utilities-terminal-symbolic", t("log_empty_title"), t("log_empty_desc"))
+        )
+        page.append(self.log_list_box)
         return page
 
     # ── PAGE 6: Known Findings ─────────────────────────────────────────────
@@ -1483,6 +1594,7 @@ class SentinuxWindow(Gtk.ApplicationWindow):
             include_packages=self.chk_packages.get_active(),
             include_cve_lookup=self.chk_cve.get_active(),
             include_network=self.chk_network.get_active(),
+            deep_scan=self.chk_deep_scan.get_active(),
             network_capture_seconds=cap_sec,
             ask_ai=ai_cfg.provider != AIProviderType.NONE,
             risk_acknowledged=self.chk_risk_ack.get_active(),
@@ -1782,6 +1894,8 @@ class SentinuxWindow(Gtk.ApplicationWindow):
         self._set_nav_badge("findings", active_problems, alert=any(f.severity in (Severity.CRITICAL, Severity.HIGH) for f in report.findings))
         self._set_nav_badge("network", leaks_n, alert=leaks_n > 0)
         self._set_nav_badge("cves", len(report.vulnerabilities), alert=len(report.vulnerabilities) > 0)
+        denied_cmds = sum(1 for e in report.command_log if e.status == "denied")
+        self._set_nav_badge("log", len(report.command_log), alert=denied_cmds > 0, ok=(len(report.command_log) > 0 and denied_cmds == 0))
         if report.diff:
             diff_n = len(report.diff.new_findings) + len(report.diff.new_exposed_ports) + len(report.diff.new_cves)
             self._set_nav_badge("monitoring", diff_n, alert=report.diff.has_regressions, ok=(not report.diff.has_regressions and diff_n == 0))
@@ -1798,6 +1912,7 @@ class SentinuxWindow(Gtk.ApplicationWindow):
         self._apply_findings_filter()
         self._render_network(report)
         self._render_cves(report)
+        self._render_log_view(report)
         self._refresh_monitoring_view()
         self._render_privacy_inspector(report)
         self._update_selection_controls()
@@ -1824,6 +1939,19 @@ class SentinuxWindow(Gtk.ApplicationWindow):
             t("pill_priv", val=t("priv_root") if report.os_info.is_root else t("priv_user")),
         ):
             self.dash_os_pills.append(make_pill(txt))
+        self.dash_os_pills.append(
+            make_pill(
+                t("pill_mode_deep") if report.deep_scan else t("pill_mode_std"),
+                "low" if report.deep_scan else "info",
+            )
+        )
+        if report.scan_duration_seconds:
+            self.dash_os_pills.append(
+                make_pill(t("pill_duration", sec=f"{report.scan_duration_seconds:.1f}"), "info")
+            )
+        self.btn_dash_log.set_visible(bool(report.command_log))
+        if report.command_log:
+            self.btn_dash_log.set_label(t("dash_btn_log", count=len(report.command_log)))
 
         crit_high = sum(1 for f in report.findings if f.severity in (Severity.CRITICAL, Severity.HIGH))
         known_n = sum(1 for f in report.findings if f.is_known)
@@ -2134,6 +2262,152 @@ class SentinuxWindow(Gtk.ApplicationWindow):
             col.append(make_label(v.summary, css_classes=["dim-text"]))
             row.append(col)
             self.cves_content_box.append(row)
+
+    # ── Command Audit Log View ─────────────────────────────────────────────
+
+    def _on_log_filter_clicked(self, _btn: Gtk.Button | None, key: str) -> None:
+        self._active_log_filter = key
+        for k, chip in self._log_filter_chips.items():
+            if k == key:
+                chip.add_css_class("chip-active")
+            else:
+                chip.remove_css_class("chip-active")
+        self._apply_log_filter()
+
+    def _on_copy_log(self, *_args) -> None:
+        if not self.current_report or not self.current_report.command_log:
+            return
+        lines = [
+            f"#{e.index} [{e.phase}] [{e.kind.upper()}] "
+            f"{'[SUDO] ' if e.use_sudo else ''}[{e.status.upper()}] ({e.duration_ms}ms, {e.output_lines}L) $ {e.command}"
+            + (f"  # {e.note}" if e.note else "")
+            for e in self.current_report.command_log
+        ]
+        display = Gdk.Display.get_default()
+        if display is not None:
+            display.get_clipboard().set("\n".join(lines))
+            self.lbl_log_copy_status.set_text(t("log_copied"))
+
+    def _render_log_view(self, report: AuditReport) -> None:
+        self.lbl_log_copy_status.set_text("")
+        entries = report.command_log
+        self.btn_copy_log.set_sensitive(bool(entries))
+
+        child = self.log_meta_pills.get_first_child()
+        while child is not None:
+            nxt = child.get_next_sibling()
+            self.log_meta_pills.remove(child)
+            child = nxt
+
+        if not entries:
+            self.log_kpi_total.set_text("--")
+            self.log_kpi_ok.set_text("--")
+            self.log_kpi_denied.set_text("--")
+            self.log_kpi_duration.set_text("--")
+            self.log_denied_banner.set_visible(False)
+            self._apply_log_filter()
+            return
+
+        ok_n = sum(1 for e in entries if e.status == "ok")
+        denied_n = sum(1 for e in entries if e.status == "denied")
+        dur_txt = f"{report.scan_duration_seconds:.1f}s" if report.scan_duration_seconds else f"{sum(e.duration_ms for e in entries) / 1000:.1f}s"
+        self.log_kpi_total.set_text(str(len(entries)))
+        self.log_kpi_ok.set_text(str(ok_n))
+        self.log_kpi_denied.set_text(str(denied_n))
+        self.log_kpi_duration.set_text(dur_txt)
+
+        self.log_meta_pills.append(
+            make_pill(
+                t("pill_mode_deep") if report.deep_scan else t("pill_mode_std"),
+                "low" if report.deep_scan else "info",
+            )
+        )
+        pkg_tot = report.metadata.get("packages_total")
+        pkg_chk = report.metadata.get("packages_osv_checked")
+        if pkg_tot is not None and pkg_chk is not None:
+            self.log_meta_pills.append(
+                make_pill(
+                    t("log_pkg_coverage", checked=pkg_chk, total=pkg_tot),
+                    "known" if (pkg_tot > 0 and pkg_chk >= pkg_tot) else "info",
+                )
+            )
+
+        if denied_n > 0:
+            self.log_denied_lbl.set_text(t("log_denied_hint", count=denied_n))
+            self.log_denied_banner.set_visible(True)
+        else:
+            self.log_denied_banner.set_visible(False)
+
+        self._apply_log_filter()
+
+    def _apply_log_filter(self) -> None:
+        clear_box(self.log_list_box)
+        if not self.current_report or not self.current_report.command_log:
+            self.log_list_box.append(
+                make_empty_state("utilities-terminal-symbolic", t("log_empty_title"), t("log_empty_desc"))
+            )
+            return
+
+        filt = self._active_log_filter
+        query = self.search_log.get_text().strip().lower()
+        filtered = []
+        for e in self.current_report.command_log:
+            if filt == "api":
+                if e.kind != "api":
+                    continue
+            elif filt == "error":
+                if e.status not in ("error", "timeout"):
+                    continue
+            elif filt != "all" and e.status != filt:
+                continue
+            if query and query not in f"{e.phase} {e.kind} {e.command} {e.note}".lower():
+                continue
+            filtered.append(e)
+
+        if not filtered:
+            self.log_list_box.append(
+                make_empty_state("edit-find-symbolic", t("log_no_match_title"), t("log_no_match_desc"))
+            )
+            return
+
+        kind_map = {"command": "CMD", "read_file": "FILE", "file_exists": "TEST", "api": "API"}
+        status_variant = {
+            "ok": "known",
+            "empty": "info",
+            "denied": "medium",
+            "error": "high",
+            "timeout": "critical",
+        }
+        for e in filtered:
+            row = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+            row.add_css_class("data-row-alert" if e.status in ("denied", "error", "timeout") else "data-row")
+
+            top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            top.append(make_label(f"#{e.index}", wrap=False, css_classes=["dim-text"]))
+            top.append(make_pill(e.phase or "-", "info"))
+            top.append(make_pill(kind_map.get(e.kind, e.kind.upper()), "low" if e.kind == "api" else "info"))
+            if e.use_sudo:
+                top.append(make_pill("sudo", "medium"))
+            top.append(make_pill(e.status.upper(), status_variant.get(e.status, "info")))
+
+            spacer = Gtk.Box()
+            spacer.set_hexpand(True)
+            top.append(spacer)
+            top.append(
+                make_label(
+                    f"{e.duration_ms} ms · {t('log_lines_fmt', n=e.output_lines)}",
+                    wrap=False,
+                    css_classes=["dim-text"],
+                )
+            )
+            row.append(top)
+
+            cmd_lbl = make_label(f"$ {e.command}", css_classes=["code-block"], selectable=True)
+            row.append(cmd_lbl)
+            if e.note and (e.status != "ok" or e.kind == "api"):
+                row.append(make_label(e.note, css_classes=["dim-text"]))
+
+            self.log_list_box.append(row)
 
     # ── Known Findings View ────────────────────────────────────────────────
 
