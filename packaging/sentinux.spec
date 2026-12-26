@@ -1,5 +1,5 @@
 Name:           sentinux
-Version:        1.1.0
+Version:        1.1.1
 Release:        1%{?dist}
 Summary:        AI-assisted Linux security auditor & network leak analyzer (CLI + GTK4)
 
@@ -74,6 +74,9 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/sentinux.desktop
 %{_datadir}/icons/hicolor/scalable/apps/sentinux.svg
 
 %changelog
+* Sat Dec 26 2026 Sentinux Contributors - 1.1.1-1
+- Simplify AI model selector in GTK 4 UI by removing the redundant text input below the searchable model dropdown
+
 * Sat Dec 26 2026 Sentinux Contributors - 1.1.0-1
 - Persist chosen AI provider and model per provider across GUI and CLI restarts (`sentinux model` + 1-click "Auto (latest)" reset in GTK 4)
 - Sort dynamically discovered AI models newest-released first across OpenAI, Anthropic, Gemini, Mistral, OpenRouter, Ollama, and Custom endpoints, automatically selecting the latest released model by default

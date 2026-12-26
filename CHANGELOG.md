@@ -4,6 +4,11 @@ All notable changes to **Sentinux** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.1.1] - 2026-12-26
+
+### Changed
+- Removed the redundant text entry below the AI model dropdown in the GTK 4 desktop UI: selecting a model directly from the searchable dropdown now exclusively determines and persists the active AI model.
+
 ## [1.1.0] - 2026-12-26
 
 ### Added

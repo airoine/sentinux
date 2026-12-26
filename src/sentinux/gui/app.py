@@ -178,7 +178,7 @@ class SentinuxWindow(Gtk.ApplicationWindow):
             "ai_url": self.entry_ai_url.get_text(),
             "ai_key": self.entry_ai_key.get_text(),
             "remember_key": self.chk_remember_key.get_active(),
-            "ai_model": self.entry_ai_model.get_text(),
+            "ai_model": self._selected_model(),
             "ai_models_list": list(self._available_models),
             "auth_header": self.entry_auth_header.get_text(),
             "auth_scheme": self.entry_auth_scheme.get_text(),
@@ -219,7 +219,7 @@ class SentinuxWindow(Gtk.ApplicationWindow):
         if st["ai_models_list"]:
             self._set_model_choices(st["ai_models_list"], select_model=st["ai_model"])
         elif st["ai_model"]:
-            self.entry_ai_model.set_text(st["ai_model"])
+            self._set_model_choices([st["ai_model"]], select_model=st["ai_model"])
         self.entry_auth_header.set_text(st["auth_header"])
         self.entry_auth_scheme.set_text(st["auth_scheme"])
         self.chk_ai_scrub.set_active(st["scrub"])
@@ -1017,13 +1017,6 @@ class SentinuxWindow(Gtk.ApplicationWindow):
         self.dd_ai_model.connect("notify::selected", self._on_model_dropdown_selected)
         self.ai_fields_box.append(self.dd_ai_model)
 
-        self.entry_ai_model = Gtk.Entry(placeholder_text=t("scan_ai_model_ph"))
-        self.entry_ai_model.connect("activate", self._on_model_entry_committed)
-        model_focus = Gtk.EventControllerFocus()
-        model_focus.connect("leave", lambda *_: self._on_model_entry_committed())
-        self.entry_ai_model.add_controller(model_focus)
-        self.ai_fields_box.append(self.entry_ai_model)
-
         auth_exp = Gtk.Expander(label=t("scan_auth_exp"))
         auth_inner = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         auth_inner.set_margin_top(6)
@@ -1224,13 +1217,19 @@ class SentinuxWindow(Gtk.ApplicationWindow):
             sudo_password=self.entry_sudo_pass.get_text() or None,
         )
 
+    def _selected_model(self) -> str:
+        idx = self.dd_ai_model.get_selected()
+        if 0 <= idx < len(self._available_models):
+            return self._available_models[idx]
+        return ""
+
     def _get_ai_config(self) -> AIConfig:
         idx = self.dd_provider.get_selected()
         provider = PROVIDER_KEYS[idx][0] if 0 <= idx < len(PROVIDER_KEYS) else AIProviderType.NONE
         return AIConfig(
             provider=provider,
             base_url=self.entry_ai_url.get_text().strip(),
-            model=self.entry_ai_model.get_text().strip(),
+            model=self._selected_model(),
             api_key=self.entry_ai_key.get_text().strip(),
             auth_header_name=self.entry_auth_header.get_text().strip() or "Authorization",
             auth_scheme=self.entry_auth_scheme.get_text().strip(),
@@ -1369,51 +1368,28 @@ class SentinuxWindow(Gtk.ApplicationWindow):
     def _set_model_choices(self, models: list[str], *, select_model: str = "") -> None:
         self._syncing_model_dd = True
         try:
-            self._available_models = list(models)
+            items = list(dict.fromkeys(m for m in models if m))
+            if select_model and select_model not in items:
+                items.insert(0, select_model)
+            self._available_models = items
             self.model_string_list.splice(0, self.model_string_list.get_n_items(), self._available_models)
             if self._available_models:
                 target_idx = 0
                 if select_model and select_model in self._available_models:
                     target_idx = self._available_models.index(select_model)
                 self.dd_ai_model.set_selected(target_idx)
-                self.entry_ai_model.set_text(
-                    select_model if select_model else self._available_models[target_idx]
-                )
-            elif select_model:
-                self.entry_ai_model.set_text(select_model)
         finally:
             self._syncing_model_dd = False
 
     def _on_model_dropdown_selected(self, *_args) -> None:
         if self._syncing_model_dd:
             return
-        idx = self.dd_ai_model.get_selected()
-        if 0 <= idx < len(self._available_models):
-            chosen = self._available_models[idx]
-            self.entry_ai_model.set_text(chosen)
-            provider = self._selected_provider()
-            if provider != AIProviderType.NONE and chosen:
-                save_ai_model_pref(provider, chosen)
-                self.btn_reset_model.set_visible(True)
-                self.lbl_models_status.set_text(t("scan_model_saved_fmt", model=chosen))
-
-    def _on_model_entry_committed(self, *_args) -> None:
-        if self._syncing_model_dd:
-            return
+        chosen = self._selected_model()
         provider = self._selected_provider()
-        typed = self.entry_ai_model.get_text().strip()
-        if provider == AIProviderType.NONE or not typed:
-            return
-        # Only pin if user explicitly changed away from current auto-latest/default
-        auto_model = self._available_models[0] if self._available_models else DEFAULT_MODELS.get(provider, "")
-        existing_saved = get_saved_ai_model(provider)
-        if existing_saved == typed:
-            return
-        if existing_saved is None and typed == auto_model:
-            return
-        save_ai_model_pref(provider, typed)
-        self.btn_reset_model.set_visible(True)
-        self.lbl_models_status.set_text(t("scan_model_saved_fmt", model=typed))
+        if provider != AIProviderType.NONE and chosen:
+            save_ai_model_pref(provider, chosen)
+            self.btn_reset_model.set_visible(True)
+            self.lbl_models_status.set_text(t("scan_model_saved_fmt", model=chosen))
 
     def _on_reset_model_clicked(self, *_args) -> None:
         provider = self._selected_provider()
