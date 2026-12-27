@@ -1,5 +1,5 @@
 Name:           sentinux
-Version:        1.4.2
+Version:        1.4.3
 Release:        1%{?dist}
 Summary:        AI-assisted Linux security auditor & network leak analyzer (CLI + GTK4)
 
@@ -86,6 +86,11 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/sentinux.desktop
 %{_datadir}/icons/hicolor/scalable/apps/sentinux.svg
 
 %changelog
+* Sun Dec 27 2026 Sentinux Contributors - 1.4.3-1
+- Add full `iptables` and `ip6tables` firewall auditing (`iptables -S`, `ip6tables -S`, systemd services `iptables`, `ip6tables`, `ferm`, `shorewall`, `netfilter-persistent`)
+- Distinguish real inbound `INPUT` filtering from Docker/NAT-only chains in both `iptables` and `nftables`
+- Detect IPv4-filtered / IPv6-unfiltered dual-stack gaps (`firewall-ipv6-unfiltered`) and emit an informational `firewall-unverified-no-root` item instead of false HIGH alerts when non-root lacks CAP_NET_ADMIN
+
 * Sun Dec 27 2026 Sentinux Contributors - 1.4.2-1
 - Fix `UnicodeDecodeError` (`invalid start byte` such as Zsh `0x83` Meta bytes in `~/.zsh_history` or non-UTF-8/binary command outputs) by using `encoding="utf-8", errors="replace"` in `LocalExecutor.run()`, `scheduler.py`, and `tray.py` (Fixes #1)
 

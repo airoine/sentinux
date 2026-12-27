@@ -289,11 +289,92 @@ def check_ssh_hardening(executor: CommandExecutor, os_info: OSInfo) -> list[Find
     return findings
 
 
+_PERM_DENIED_MARKERS = (
+    "operation not permitted",
+    "permission denied",
+    "you must be root",
+    "must be root",
+    "can't initialize iptables table",
+    "opération non permise",
+    "permission non accordée",
+    "vous devez être root",
+)
+
+
+def parse_iptables_rules(output: str) -> dict[str, bool]:
+    """Parse `iptables -S` or `ip6tables -S` output to evaluate real inbound filtering.
+
+    Distinguishes real host INPUT filtering (`-P INPUT DROP/REJECT` or an inbound `DROP`/`REJECT`
+    or managed firewall chain jump) from Docker/libvirt-only tables where INPUT stays wide open.
+    """
+    low = output.lower()
+    perm_denied = any(m in low for m in _PERM_DENIED_MARKERS)
+    has_tables = False
+    input_policy_restrictive = False
+    input_has_drop_or_fw_jump = False
+    has_docker_chains = False
+
+    for raw_line in output.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if line.startswith("-P "):
+            has_tables = True
+            parts = line.split()
+            if len(parts) >= 3 and parts[1] == "INPUT" and parts[2] in ("DROP", "REJECT"):
+                input_policy_restrictive = True
+        elif line.startswith("-N "):
+            has_tables = True
+            if "DOCKER" in line.upper():
+                has_docker_chains = True
+        elif line.startswith("-A "):
+            has_tables = True
+            if "DOCKER" in line.upper():
+                has_docker_chains = True
+            if line.startswith("-A INPUT "):
+                # Explicit inbound DROP/REJECT or jump into a managed host firewall chain
+                if re.search(r"-j\s+(DROP|REJECT|ufw-|IN_|INPUT_|FIREWALL|FW_|SHOREWALL|f2b-)", line):
+                    input_has_drop_or_fw_jump = True
+
+    return {
+        "has_tables": has_tables,
+        "input_filtered": input_policy_restrictive or input_has_drop_or_fw_jump,
+        "has_docker_chains": has_docker_chains,
+        "permission_denied": perm_denied,
+    }
+
+
+def parse_nft_ruleset_inbound(output: str) -> dict[str, bool]:
+    """Parse `nft list ruleset` output to distinguish real inbound filtering from NAT/Docker-only tables."""
+    low = output.lower()
+    perm_denied = any(m in low for m in _PERM_DENIED_MARKERS)
+    has_any_chain = "chain " in low
+    has_input_hook = "hook input" in low
+    input_filtered = False
+
+    if has_input_hook:
+        # Look for `policy drop` or explicit drop/reject rules in the ruleset when an input hook exists
+        if "policy drop" in low or re.search(r"\b(drop|reject)\b", low):
+            input_filtered = True
+    elif has_any_chain and "docker" not in low and ("policy drop" in low or re.search(r"\b(drop|reject)\b", low)):
+        # Custom non-Docker nftables snippet (e.g. truncated ruleset with drop/reject rules)
+        input_filtered = True
+
+    return {
+        "has_any_chain": has_any_chain,
+        "has_input_hook": has_input_hook,
+        "input_filtered": input_filtered,
+        "permission_denied": perm_denied,
+    }
+
+
 def check_firewall(executor: CommandExecutor, os_info: OSInfo) -> list[Finding]:
-    """Check firewall status across Ubuntu/Debian (UFW/nftables/iptables) and Fedora (firewalld/nftables)."""
+    """Check firewall status across Ubuntu/Debian (UFW/nftables/iptables/ip6tables) and Fedora (firewalld/nftables/iptables)."""
     findings: list[Finding] = []
     fw_active = False
-    nft_permission_denied = False
+    ipv4_iptables_filtered = False
+    docker_only_warning = False
+    perm_denied = False
     evidence_parts: list[str] = []
 
     if os_info.firewall_tool == "ufw":
@@ -310,28 +391,100 @@ def check_firewall(executor: CommandExecutor, os_info: OSInfo) -> list[Finding]:
             fw_active = True
 
     if not fw_active:
-        nft_svc = executor.run(
-            "systemctl is-active nftables 2>/dev/null || systemctl is-active netfilter-persistent 2>/dev/null || true"
+        fw_svc = executor.run(
+            "for s in nftables netfilter-persistent iptables ip6tables ferm shorewall; do "
+            "systemctl is-active --quiet $s 2>/dev/null && echo $s; done || true"
         )
-        nft_svc_state = nft_svc.stdout.strip().splitlines()[0].strip() if nft_svc.stdout.strip() else ""
-        if nft_svc_state == "active":
+        active_svcs = [ln.strip() for ln in fw_svc.stdout.splitlines() if ln.strip() and ln.strip() != "inactive"]
+        if not active_svcs:
+            # Compatibility fallback for mocked `systemctl is-active nftables` outputs returning "active"
+            nft_svc = executor.run(
+                "systemctl is-active nftables 2>/dev/null || systemctl is-active netfilter-persistent 2>/dev/null || true"
+            )
+            nft_state = nft_svc.stdout.strip().splitlines()[0].strip() if nft_svc.stdout.strip() else ""
+            if nft_state == "active":
+                active_svcs = ["nftables"]
+        if active_svcs:
             fw_active = True
-            evidence_parts.append("nftables: service systemd actif")
+            evidence_parts.append(f"service(s) pare-feu systemd actif(s) : {', '.join(active_svcs)}")
 
     if not fw_active:
-        nft_res = executor.run("nft list ruleset 2>&1 | head -n 20")
+        nft_res = executor.run("nft list ruleset 2>&1 | head -n 200")
         nft_out = (nft_res.stdout or "") + "\n" + (nft_res.stderr or "")
-        if "chain " in nft_res.stdout:
+        nft_parsed = parse_nft_ruleset_inbound(nft_out)
+        if nft_parsed["input_filtered"]:
             fw_active = True
-            evidence_parts.append("nftables: ruleset actif détecté")
-        elif any(
-            m in nft_out.lower()
-            for m in ("operation not permitted", "permission denied", "opération non permise", "permission non accordée")
-        ):
-            nft_permission_denied = True
+            evidence_parts.append("nftables: filtrage entrant actif détecté")
+        elif nft_parsed["has_any_chain"] and not nft_parsed["has_input_hook"]:
+            docker_only_warning = True
+            evidence_parts.append("nftables: chaînes présentes mais aucun filtrage entrant (hook input) détecté")
+        elif nft_parsed["permission_denied"]:
+            perm_denied = True
             evidence_parts.append("nftables: lecture du ruleset refusée sans privilèges root/sudo")
 
-    if not fw_active and nft_permission_denied and os_info.firewall_tool in ("nftables", "iptables") and not os_info.is_root:
+    if not fw_active:
+        ipt_res = executor.run("iptables -S 2>&1 | head -n 200")
+        ipt_out = (ipt_res.stdout or "") + "\n" + (ipt_res.stderr or "")
+        ipt_parsed = parse_iptables_rules(ipt_out)
+        if ipt_parsed["input_filtered"]:
+            fw_active = True
+            ipv4_iptables_filtered = True
+            evidence_parts.append("iptables: filtrage entrant IPv4 actif détecté")
+        elif ipt_parsed["has_tables"]:
+            if ipt_parsed["has_docker_chains"]:
+                docker_only_warning = True
+                evidence_parts.append("iptables: chaînes Docker détectées mais politique INPUT en ACCEPT sans filtrage entrant")
+            else:
+                evidence_parts.append("iptables: politique INPUT en ACCEPT sans règle de blocage entrant")
+        elif ipt_parsed["permission_denied"]:
+            perm_denied = True
+            evidence_parts.append("iptables: lecture des règles refusée sans privilèges root/sudo")
+
+    # Bonus security check: IPv4 filtered via iptables, verify IPv6 (ip6tables) isn't left wide open
+    if ipv4_iptables_filtered:
+        ipv6_disabled = (executor.read_file("/proc/sys/net/ipv6/conf/all/disable_ipv6") or "").strip() == "1"
+        if not ipv6_disabled:
+            ip6_res = executor.run("ip6tables -S 2>&1 | head -n 200")
+            ip6_out = (ip6_res.stdout or "") + "\n" + (ip6_res.stderr or "")
+            ip6_parsed = parse_iptables_rules(ip6_out)
+            if ip6_parsed["has_tables"] and not ip6_parsed["input_filtered"]:
+                findings.append(
+                    Finding(
+                        id="firewall-ipv6-unfiltered",
+                        category="firewall",
+                        severity=Severity.MEDIUM,
+                        title="Pare-feu IPv4 actif (iptables), mais trafic IPv6 non filtré (ip6tables)",
+                        summary="Les connexions entrantes IPv4 sont filtrées via iptables, mais ip6tables laisse la chaîne INPUT en ACCEPT.",
+                        evidence="iptables: INPUT filtré | ip6tables: -P INPUT ACCEPT sans règle DROP/REJECT",
+                        explanation=(
+                            "Sur un réseau dual-stack (IPv4 + IPv6), filtrer uniquement `iptables` sans configurer "
+                            "`ip6tables` laisse tous les ports écoutant en IPv6 (`::`) accessibles sans filtrage."
+                        ),
+                        recommendation="Configurez `ip6tables` (ou migrez vers `nftables`/`ufw`/`firewalld` qui gèrent IPv4 et IPv6 ensemble).",
+                        remediation=RemediationAction(
+                            id="fix-ip6tables-input",
+                            title="Filtrer le trafic entrant IPv6 via ip6tables (SSH et ICMPv6 autorisés)",
+                            description="Applique une politique entrante restrictive IPv6 en préservant loopback, connexions établies, ICMPv6 et SSH.",
+                            commands=[
+                                "ip6tables -A INPUT -i lo -j ACCEPT",
+                                "ip6tables -A INPUT -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT",
+                                "ip6tables -A INPUT -p ipv6-icmp -j ACCEPT",
+                                "ip6tables -A INPUT -p tcp --dport 22 -j ACCEPT",
+                                "ip6tables -P INPUT DROP",
+                            ],
+                            files_affected=["/etc/iptables/rules.v6"],
+                            risk_level=RiskLevel.HIGH,
+                            requires_root=True,
+                            crash_warning=(
+                                "ATTENTION : Vérifiez vos services IPv6 et votre port SSH avant de passer ip6tables INPUT en DROP."
+                            ),
+                            rollback_hint="ip6tables -P INPUT ACCEPT",
+                            dead_man_switch=True,
+                        ),
+                    )
+                )
+
+    if not fw_active and perm_denied and os_info.firewall_tool in ("nftables", "iptables") and not os_info.is_root:
         findings.append(
             Finding(
                 id="firewall-unverified-no-root",
@@ -339,12 +492,12 @@ def check_firewall(executor: CommandExecutor, os_info: OSInfo) -> list[Finding]:
                 severity=Severity.INFO,
                 title=f"Pare-feu {os_info.firewall_tool} détecté mais règles non vérifiables sans sudo",
                 summary=(
-                    f"L'outil {os_info.firewall_tool} est installé, mais le service systemd n'est pas actif "
-                    "et `nft list ruleset` nécessite les droits root/sudo pour lire les règles noyau."
+                    f"L'outil {os_info.firewall_tool} est installé, mais aucun service systemd dédié n'est actif "
+                    "et la lecture des règles noyau (`nft list ruleset` / `iptables -S`) nécessite les droits root/sudo."
                 ),
                 evidence="; ".join(evidence_parts),
                 explanation=(
-                    "Sous Linux, l'inspection en direct des tables noyau netfilter (`nft list ruleset`) "
+                    "Sous Linux, l'inspection en direct des tables noyau netfilter (`nft list ruleset` / `iptables -S`) "
                     "nécessite la capacité CAP_NET_ADMIN (root/sudo). Sans élévation, Sentinux ne peut "
                     "pas confirmer si des règles manuelles sont chargées en mémoire."
                 ),
@@ -362,6 +515,16 @@ def check_firewall(executor: CommandExecutor, os_info: OSInfo) -> list[Finding]:
             fw_name = "nftables"
             files_aff = ["/etc/nftables.conf"]
             rollback = "systemctl stop nftables"
+        elif os_info.firewall_tool == "iptables":
+            commands = [
+                "iptables -A INPUT -i lo -j ACCEPT",
+                "iptables -A INPUT -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT",
+                "iptables -A INPUT -p tcp --dport 22 -j ACCEPT",
+                "iptables -P INPUT DROP",
+            ]
+            fw_name = "iptables"
+            files_aff = ["/etc/iptables/rules.v4"]
+            rollback = "iptables -P INPUT ACCEPT"
         elif os_info.family == DistroFamily.FEDORA:
             commands = [
                 "dnf install -y firewalld",
@@ -384,16 +547,22 @@ def check_firewall(executor: CommandExecutor, os_info: OSInfo) -> list[Finding]:
             files_aff = ["/etc/ufw/ufw.conf"]
             rollback = "ufw disable"
 
+        summary_txt = (
+            "Seules des chaînes NAT/Docker ont été détectées : aucun filtrage entrant actif sur la chaîne INPUT."
+            if docker_only_warning
+            else "Aucun pare-feu hôte actif n'a été confirmé pour filtrer les connexions entrantes."
+        )
+
         findings.append(
             Finding(
                 id="firewall-inactive",
                 category="firewall",
                 severity=Severity.HIGH,
-                title=f"Pare-feu système inactif ou non détecté ({fw_name})",
-                summary="Aucun pare-feu hôte actif n'a été confirmé pour filtrer les connexions entrantes.",
+                title=f"Pare-feu système inactif ou sans filtrage entrant ({fw_name})",
+                summary=summary_txt,
                 evidence="; ".join(evidence_parts) or "Aucun pare-feu actif détecté (droits root requis pour une vérification complète).",
                 explanation=(
-                    "Sans pare-feu local actif, tout service écoutant sur 0.0.0.0 ou :: est "
+                    "Sans pare-feu local actif filtrant la chaîne INPUT, tout service écoutant sur 0.0.0.0 ou :: est "
                     "potentiellement joignable depuis le réseau local ou Internet."
                 ),
                 recommendation=f"Activer {fw_name} en autorisant d'abord les ports essentiels (SSH si serveur).",

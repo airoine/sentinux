@@ -75,3 +75,18 @@ def test_detect_prefers_active_nftables_service_without_root():
     info = detect_os(ex)
     assert info.firewall_tool == "nftables"
     assert info.is_root is False
+
+
+def test_detect_active_iptables_and_ferm_services():
+    ex = FakeExecutor(
+        files={
+            "/etc/os-release": 'ID=fedora\nPRETTY_NAME="Fedora Linux 41"\nVERSION_ID="41"\n',
+        },
+        commands={
+            "uname -r": CommandResult("uname", 0, "6.11.4-fc41\nx86_64\nfed-srv\n1000\n", ""),
+            "for cmd in apt-get": CommandResult("tools", 0, "dnf\niptables\nsudo\n", ""),
+            "for svc in ufw": CommandResult("fw-svc", 0, "iptables\n", ""),
+        },
+    )
+    info = detect_os(ex)
+    assert info.firewall_tool == "iptables"

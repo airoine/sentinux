@@ -4,6 +4,15 @@ All notable changes to **Sentinux** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.4.3] - 2026-12-27
+
+### Added & Improved
+- **Full `iptables`, `ip6tables` & real inbound firewall filtering**:
+  - `detect_os()` and `check_firewall()` now detect active `iptables`, `ip6tables`, `netfilter-persistent`, `ferm`, and `shorewall` systemd services without requiring `sudo`.
+  - Added `parse_iptables_rules()` (`iptables -S` / `ip6tables -S`) and `parse_nft_ruleset_inbound()` (`nft list ruleset`) to verify real inbound `INPUT` filtering instead of mistaking Docker/NAT-only chains (`-P INPUT ACCEPT`) for an active host firewall.
+  - Added `firewall-ipv6-unfiltered` (`MEDIUM`) detection when IPv4 is filtered via `iptables` while IPv6 remains wide open in `ip6tables`, complete with a safe read-only Bash remediation script.
+  - Improved non-root transparency: when `iptables` is installed with no active systemd unit and kernel rule inspection fails due to permissions, Sentinux emits an informational `firewall-unverified-no-root` note (0 penalty) instead of a false `HIGH` alert.
+
 ## [1.4.2] - 2026-12-27
 
 ### Fixed

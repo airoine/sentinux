@@ -62,9 +62,9 @@ Full guides and visual walkthroughs are available in the **[Sentinux GitHub Wiki
   - **System file integrity verification** (`dpkg --verify` on Ubuntu/Debian, `rpm -Va` on Fedora) to detect tampered system binaries and libraries while ignoring normal config file edits.
   - **Deep hardening & hardware probes**: CPU hardware vulnerability mitigations (`/sys/devices/system/cpu/vulnerabilities/*`), pending BIOS/UEFI/device firmware updates (`fwupdmgr`), world-writable system paths (`/etc`, `/usr/local`, `/opt`, `/var/www`), `fs.suid_dumpable`, `auditd` status, and extended SUID/SGID, `.env`/`.pem`/`.key`, and system persistence scans.
 - **Multi-Distro Hardening & CVE Auditing (Local & Agentless SSH)**:
-  - **Ubuntu / Debian**: `apt`, `dpkg`, `ufw`, `AppArmor`, `unattended-upgrades`.
-  - **Fedora**: `dnf`, `rpm`, `firewalld`, `SELinux`, `dnf-automatic`.
-  - Checks SSH configuration, host firewall, MAC status, kernel `sysctl`, sensitive file permissions (`/etc/shadow`, `~/.ssh`), UID 0 accounts, `sudoers`, risky `systemd` services, and known package CVEs via **OSV.dev**.
+  - **Ubuntu / Debian**: `apt`, `dpkg`, `ufw`, `nftables`, `iptables`/`ip6tables`, `AppArmor`, `unattended-upgrades`.
+  - **Fedora**: `dnf`, `rpm`, `firewalld`, `nftables`, `iptables`/`ip6tables`, `SELinux`, `dnf-automatic`.
+  - Checks SSH configuration, real inbound host firewall filtering (including Docker-only chain detection and IPv4-vs-IPv6 `ip6tables` gaps), MAC status, kernel `sysctl`, sensitive file permissions (`/etc/shadow`, `~/.ssh`), UID 0 accounts, `sudoers`, risky `systemd` services, and known package CVEs via **OSV.dev**.
 - **Docker / Podman & Desktop Sandbox Auditing (Flatpak / Snap)**:
   - Detects the classic **Docker UFW/firewall bypass** (`0.0.0.0` host port bindings bypassing UFW rules), `--privileged` containers, mounted `docker.sock`/`podman.sock`, dangerous capabilities, shared host namespaces, root containers, `docker` group members, overly broad **Flatpak** permissions (`--filesystem=host`), and **Snap** `classic` confinement.
 - **Workstation & Dev Hygiene + Persistence Auditing (100% Local, Zero Secret Storage)**:
@@ -124,16 +124,16 @@ Grab the latest `.deb` or `.rpm` from **[GitHub Releases](https://github.com/air
 
 ```bash
 # Ubuntu / Debian Desktop (CLI + GTK 4 desktop app + menu icon)
-sudo apt install ./sentinux_1.4.2_all.deb
+sudo apt install ./sentinux_1.4.3_all.deb
 
 # Ubuntu / Debian Headless Server (CLI only, no GTK dependencies)
-sudo apt install --no-install-recommends ./sentinux_1.4.2_all.deb
+sudo apt install --no-install-recommends ./sentinux_1.4.3_all.deb
 
 # Fedora Workstation (CLI + GTK 4 desktop app + menu icon)
-sudo dnf install ./sentinux-1.4.2-1.*.noarch.rpm
+sudo dnf install ./sentinux-1.4.3-1.*.noarch.rpm
 
 # Fedora Server (CLI only)
-sudo dnf install --setopt=install_weak_deps=False ./sentinux-1.4.2-1.*.noarch.rpm
+sudo dnf install --setopt=install_weak_deps=False ./sentinux-1.4.3-1.*.noarch.rpm
 ```
 
 ### Option 2 — Build Locally from Source
@@ -144,12 +144,12 @@ cd sentinux
 
 # Debian / Ubuntu .deb
 ./packaging/build-deb.sh
-sudo apt install ./dist/sentinux_1.4.2_all.deb
+sudo apt install ./dist/sentinux_1.4.3_all.deb
 
 # Fedora .rpm
 sudo dnf install rpm-build desktop-file-utils python3-devel
 ./packaging/build-rpm.sh
-sudo dnf install ./dist/sentinux-1.4.2-1.*.noarch.rpm
+sudo dnf install ./dist/sentinux-1.4.3-1.*.noarch.rpm
 ```
 
 ### Option 3 — Universal Installer Script

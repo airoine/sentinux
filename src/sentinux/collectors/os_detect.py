@@ -70,7 +70,7 @@ def detect_os(executor: CommandExecutor) -> OSInfo:
     available = {ln.strip() for ln in tools_res.stdout.splitlines() if ln.strip()}
 
     fw_svc_res = executor.run(
-        "for svc in ufw firewalld nftables netfilter-persistent; do "
+        "for svc in ufw firewalld nftables iptables ip6tables netfilter-persistent ferm shorewall; do "
         "systemctl is-active --quiet $svc 2>/dev/null && echo $svc; done"
     )
     active_fw_svcs = {ln.strip() for ln in fw_svc_res.stdout.splitlines() if ln.strip()}
@@ -88,8 +88,12 @@ def detect_os(executor: CommandExecutor) -> OSInfo:
         fw_tool = "firewalld"
     elif "nftables" in active_fw_svcs:
         fw_tool = "nftables"
+    elif active_fw_svcs & {"iptables", "ip6tables", "ferm", "shorewall"}:
+        fw_tool = "iptables"
     elif "netfilter-persistent" in active_fw_svcs:
-        fw_tool = "nftables" if "nft" in available else "iptables"
+        fw_tool = "iptables" if executor.file_exists("/etc/iptables/rules.v4") else (
+            "nftables" if "nft" in available else "iptables"
+        )
     elif "ufw" in available:
         fw_tool = "ufw"
     elif "firewall-cmd" in available:
