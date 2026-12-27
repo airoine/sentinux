@@ -1,5 +1,5 @@
 Name:           sentinux
-Version:        1.4.4
+Version:        1.5.0
 Release:        1%{?dist}
 Summary:        AI-assisted Linux security auditor & network leak analyzer (CLI + GTK4)
 
@@ -86,6 +86,11 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/sentinux.desktop
 %{_datadir}/icons/hicolor/scalable/apps/sentinux.svg
 
 %changelog
+* Sun Dec 27 2026 Sentinux Contributors - 1.5.0-1
+- Make generated Bash remediation scripts safe by default: simulate in dry-run mode without arguments (no root required) and require explicit `--apply` (or alias `--exec`) as root to perform modifications (thanks to Frédéric L. for testing and feedback)
+- Retain backwards compatibility with `--dry-run`/`-n`, add `-h`/`--help`, and strictly reject unknown or conflicting CLI arguments (`exit 2`)
+- Update CLI, GTK 4 GUI, localized EN/FR/ES/DE hints, and documentation to reflect safe-by-default script simulation and `--apply` / `--exec`
+
 * Sun Dec 27 2026 Sentinux Contributors - 1.4.4-1
 - Fix `tcpdump` IPv6 destination truncation, Linux `-i any` (SLL2) packet block splitting, encrypted port 443/853/TLS skipping, and binary `email_plaintext` false positives
 - Preserve true max severity of network leak alerts in `build_network_findings()` instead of inflating `LOW` alerts to `HIGH`

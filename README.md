@@ -31,7 +31,7 @@ Sentinux installs as a native **`.deb` or `.rpm` package** and runs **locally on
 > - **100% Open Source (GPLv3):** Every single line of code is public, auditable, and verifiable.
 
 > [!CAUTION]
-> **Manual remediation scripts notice:** While Sentinux itself is **strictly read-only** and cannot break your machine, **manually executing generated Bash remediation scripts** (SSH, firewall, `sysctl`, package upgrades) can disrupt services, lock out remote SSH access, or destabilize a host. Always create a backup/snapshot first (e.g., Timeshift or VM snapshot), review every line of a generated script, and run `sudo bash <script>.sh --dry-run` before applying changes.
+> **Manual remediation scripts notice:** While Sentinux itself is **strictly read-only** and cannot break your machine, **manually executing generated Bash remediation scripts** (SSH, firewall, `sysctl`, package upgrades) can disrupt services, lock out remote SSH access, or destabilize a host. Generated scripts simulate in dry-run mode **by default** (`bash <script>.sh`, no root required). Always create a backup/snapshot first (e.g., Timeshift or VM snapshot), review every line, preview the simulation, and only run `sudo bash <script>.sh --apply` (alias `--exec`) once verified.
 
 ---
 
@@ -53,7 +53,7 @@ Full guides and visual walkthroughs are available in the **[Sentinux GitHub Wiki
 
 ## Key Features
 
-- **Strictly Read-Only — Auditable Bash Fix Scripts**: Sentinux never modifies your OS. Select one or multiple findings and let the configured AI (or built-in offline templates) generate a commented, safety-checked `.sh` script with built-in config backups (`/var/backups/sentinux-*`) and `--dry-run` simulation so the administrator stays in full control.
+- **Strictly Read-Only — Safe-by-Default Auditable Bash Fix Scripts**: Sentinux never modifies your OS. Select one or multiple findings and let the configured AI (or built-in offline templates) generate a commented, safety-checked `.sh` script with built-in config backups (`/var/backups/sentinux-*`). Generated scripts simulate in dry-run mode **by default** and require explicit `--apply` (or `--exec`) to perform changes so the administrator stays in full control.
 - **Full Transparency — Built-In Command Execution Log (`sentinux log` + GTK 4 *Command Log* View)**:
   - Records every read-only shell command, file read, existence check, and optional OSV.dev API batch run during an audit — with phase, execution time (ms), line count, `sudo` flag, and status (`OK`, `EMPTY`, `DENIED`, `ERROR`, `TIMEOUT`).
   - Clearly highlights any probes skipped for lack of `sudo` (including localized EN/FR/ES/DE error messages), never stores passwords or raw `stdout`, and is never transmitted to AI providers.
@@ -124,16 +124,16 @@ Grab the latest `.deb` or `.rpm` from **[GitHub Releases](https://github.com/air
 
 ```bash
 # Ubuntu / Debian Desktop (CLI + GTK 4 desktop app + menu icon)
-sudo apt install ./sentinux_1.4.4_all.deb
+sudo apt install ./sentinux_1.5.0_all.deb
 
 # Ubuntu / Debian Headless Server (CLI only, no GTK dependencies)
-sudo apt install --no-install-recommends ./sentinux_1.4.4_all.deb
+sudo apt install --no-install-recommends ./sentinux_1.5.0_all.deb
 
 # Fedora Workstation (CLI + GTK 4 desktop app + menu icon)
-sudo dnf install ./sentinux-1.4.4-1.*.noarch.rpm
+sudo dnf install ./sentinux-1.5.0-1.*.noarch.rpm
 
 # Fedora Server (CLI only)
-sudo dnf install --setopt=install_weak_deps=False ./sentinux-1.4.4-1.*.noarch.rpm
+sudo dnf install --setopt=install_weak_deps=False ./sentinux-1.5.0-1.*.noarch.rpm
 ```
 
 ### Option 2 — Build Locally from Source
@@ -144,12 +144,12 @@ cd sentinux
 
 # Debian / Ubuntu .deb
 ./packaging/build-deb.sh
-sudo apt install ./dist/sentinux_1.4.4_all.deb
+sudo apt install ./dist/sentinux_1.5.0_all.deb
 
 # Fedora .rpm
 sudo dnf install rpm-build desktop-file-utils python3-devel
 ./packaging/build-rpm.sh
-sudo dnf install ./dist/sentinux-1.4.4-1.*.noarch.rpm
+sudo dnf install ./dist/sentinux-1.5.0-1.*.noarch.rpm
 ```
 
 ### Option 3 — Universal Installer Script
@@ -201,9 +201,10 @@ sentinux reports
 sentinux show latest --severity high --search ssh --details --commands
 sentinux show latest --all --export-md ~/security-report.md
 
-# Generate or review read-only Bash remediation scripts
+# Generate or review read-only Bash remediation scripts (dry-run by default)
 sentinux script latest --all --ai-provider ollama --output ~/fix-server.sh
-sudo bash ~/fix-server.sh --dry-run      # Simulate without modifying the system
+bash ~/fix-server.sh                     # Dry-run simulation by default (no changes, no sudo needed)
+sudo bash ~/fix-server.sh --apply        # Explicitly apply changes after review (alias: --exec)
 sentinux scripts                         # List previously generated scripts
 sentinux script-show latest              # Display the latest generated script
 

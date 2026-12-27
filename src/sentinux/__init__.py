@@ -1,4 +1,4 @@
 """Sentinux — AI-assisted Linux security auditor & safe remediator."""
 
-__version__ = "1.4.4"
+__version__ = "1.5.0"
 __app_name__ = "Sentinux"

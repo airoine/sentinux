@@ -308,7 +308,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
             "• Sentinux runs strictly READ-ONLY: it NEVER modifies your files, packages, or system settings.\n"
             "• Deep auditing and network capture may increase CPU/RAM load or require sudo.\n"
             "• To fix detected issues, Sentinux/AI generates a commented Bash script (.sh) that YOU review "
-            "and execute yourself (always test with --dry-run first, as SSH/firewall/kernel changes can disrupt access)."
+            "and execute yourself (scripts simulate in dry-run mode by default; pass --apply after reviewing, as SSH/firewall/kernel changes can disrupt access)."
         ),
         "remediation_risk_warning": (
             "DANGER — SYSTEM MODIFICATION:\n"
@@ -320,7 +320,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         # Findings page
         "findings_title": "Findings & Fix Scripts",
         "findings_subtitle": "Check findings to generate an auditable Bash fix script (via AI or built-in templates) that you review and run yourself.",
-        "readonly_banner": "Read-only mode: Sentinux never modifies your PC. It generates a commented Bash script (.sh) with built-in backups and --dry-run so you stay in full control.",
+        "readonly_banner": "Read-only mode: Sentinux never modifies your PC. It generates a commented Bash script (.sh) with built-in backups that simulates by default (--apply required to modify).",
         "findings_search_ph": "Search (SSH, firewall, package, service...)",
         "filter_all": "All",
         "filter_critical": "Critical",
@@ -338,9 +338,9 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "btn_save_script": "Save .sh file",
         "script_copied": "Script copied to clipboard.",
         "script_saved_title": "Fix script saved",
-        "script_saved_body": "Script saved to:\n{path}\n\nReview it carefully, then test and run:\n  sudo bash {path} --dry-run\n  sudo bash {path}",
+        "script_saved_body": "Script saved to:\n{path}\n\nReview it carefully, simulate (default), then apply explicitly:\n  bash {path}\n  sudo bash {path} --apply",
         "script_dialog_title": "Generated Remediation Script (Read-Only)",
-        "script_run_hint": "Sentinux never executes system changes. Review every line below, then test with --dry-run before running manually:",
+        "script_run_hint": "Sentinux never executes system changes. Review every line below — the script simulates by default and only modifies your system with --apply (alias --exec):",
         "empty_report_title": "No report loaded",
         "empty_report_desc": "Run a new audit or open a saved report in “AI Privacy & Scripts”.",
         "empty_filter_title": "No matching observations",
@@ -697,7 +697,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
             "• Sentinux fonctionne strictement en LECTURE SEULE : il ne modifie JAMAIS vos fichiers, paquets ou réglages.\n"
             "• L'audit profond et la capture réseau peuvent solliciter le CPU/mémoire ou demander sudo.\n"
             "• Pour corriger les problèmes, l'IA génère un script Bash (.sh) commenté que VOUS relisez et exécutez "
-            "vous-même (testez toujours avec --dry-run, car des réglages SSH/pare-feu/noyau peuvent perturber le poste)."
+            "vous-même (le script simule par défaut ; passez --apply après relecture, car des réglages SSH/pare-feu/noyau peuvent perturber le poste)."
         ),
         "remediation_risk_warning": (
             "DANGER — MODIFICATION DU SYSTÈME :\n"
@@ -708,7 +708,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         ),
         "findings_title": "Problèmes & Scripts de correction",
         "findings_subtitle": "Cochez les problèmes pour que l'IA génère un script Bash commenté à relire et exécuter vous-même.",
-        "readonly_banner": "Mode lecture seule : Sentinux ne modifie jamais votre PC. Il génère un script Bash (.sh) commenté avec sauvegardes et option --dry-run que vous exécutez en toute connaissance de cause.",
+        "readonly_banner": "Mode lecture seule : Sentinux ne modifie jamais votre PC. Il génère un script Bash (.sh) commenté avec sauvegardes qui simule par défaut (--apply requis pour modifier).",
         "findings_search_ph": "Rechercher (SSH, pare-feu, paquet, service...)",
         "filter_all": "Tous",
         "filter_critical": "Critique",
@@ -726,9 +726,9 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "btn_save_script": "Enregistrer (.sh)",
         "script_copied": "Script copié dans le presse-papiers.",
         "script_saved_title": "Script de correction enregistré",
-        "script_saved_body": "Script sauvegardé dans :\n{path}\n\nRelisez-le attentivement, puis testez et exécutez :\n  sudo bash {path} --dry-run\n  sudo bash {path}",
+        "script_saved_body": "Script sauvegardé dans :\n{path}\n\nRelisez-le attentivement, simulez (par défaut), puis appliquez explicitement :\n  bash {path}\n  sudo bash {path} --apply",
         "script_dialog_title": "Script de correction généré (Lecture seule)",
-        "script_run_hint": "Sentinux n'effectue aucune modification automatique. Relisez chaque ligne ci-dessous, puis testez avec --dry-run avant d'exécuter :",
+        "script_run_hint": "Sentinux n'effectue aucune modification automatique. Relisez chaque ligne ci-dessous — le script simule par défaut et n'applique les changements qu'avec --apply (alias --exec) :",
         "empty_report_title": "Aucun rapport chargé",
         "empty_report_desc": "Lancez un nouvel audit ou ouvrez un rapport précédent dans « Confidentialité & Scripts ».",
         "empty_filter_title": "Aucune observation correspondante",
@@ -1079,7 +1079,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
             "• Sentinux funciona estrictamente en SOLO LECTURA: NUNCA modifica archivos, paquetes ni configuraciones.\n"
             "• La auditoría profunda y la captura de red pueden aumentar el uso de CPU/RAM o requerir sudo.\n"
             "• Para corregir problemas, la IA genera un script Bash (.sh) comentado que TÚ revisas y ejecutas "
-            "manualmente (prueba siempre con --dry-run antes de aplicar cambios en SSH/cortafuegos/núcleo)."
+            "manualmente (el script simula por defecto; usa --apply tras revisarlo, ya que cambios en SSH/cortafuegos/núcleo pueden afectar el acceso)."
         ),
         "remediation_risk_warning": (
             "PELIGRO — MODIFICACIÓN DEL SISTEMA:\n"
@@ -1090,7 +1090,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         ),
         "findings_title": "Hallazgos y Scripts de corrección",
         "findings_subtitle": "Marca los problemas para generar un script Bash comentado que puedas revisar y ejecutar tú mismo.",
-        "readonly_banner": "Modo solo lectura: Sentinux nunca modifica tu PC. Genera un script Bash (.sh) comentado con copias de seguridad y --dry-run para que mantengas el control total.",
+        "readonly_banner": "Modo solo lectura: Sentinux nunca modifica tu PC. Genera un script Bash (.sh) comentado con copias de seguridad que simula por defecto (requiere --apply para modificar).",
         "findings_search_ph": "Buscar (SSH, cortafuegos, paquete, servicio...)",
         "filter_all": "Todos",
         "filter_critical": "Crítico",
@@ -1108,9 +1108,9 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "btn_save_script": "Guardar (.sh)",
         "script_copied": "Script copiado al portapapeles.",
         "script_saved_title": "Script de corrección guardado",
-        "script_saved_body": "Script guardado en:\n{path}\n\nRevísalo bien, luego prueba y ejecuta:\n  sudo bash {path} --dry-run\n  sudo bash {path}",
+        "script_saved_body": "Script guardado en:\n{path}\n\nRevísalo bien, simula (por defecto) y luego aplica explícitamente:\n  bash {path}\n  sudo bash {path} --apply",
         "script_dialog_title": "Script de corrección generado (Solo lectura)",
-        "script_run_hint": "Sentinux no aplica cambios automáticos. Revisa cada línea y prueba primero con --dry-run antes de ejecutar:",
+        "script_run_hint": "Sentinux no aplica cambios automáticos. Revisa cada línea — el script simula por defecto y solo aplica cambios con --apply (alias --exec):",
         "empty_report_title": "Ningún informe cargado",
         "empty_report_desc": "Lanza una nueva auditoría o abre un informe guardado en «Privacidad IA y Scripts».",
         "empty_filter_title": "Sin observaciones coincidentes",
@@ -1461,7 +1461,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
             "• Sentinux arbeitet streng SCHREIBGESCHÜTZT: es ändert NIEMALS Dateien, Pakete oder Systemeinstellungen.\n"
             "• Tiefe Prüfungen und Netzwerkmitschnitte können CPU/RAM belasten oder sudo erfordern.\n"
             "• Zur Behebung erstellt die KI ein kommentiertes Bash-Skript (.sh), das DU selbst prüfst und ausführst "
-            "(immer zuerst mit --dry-run testen, da SSH-/Firewall-/Kernel-Änderungen den Zugriff beeinflussen können)."
+            "(Skripte simulieren standardmäßig; erst nach Prüfung mit --apply ausführen, da SSH-/Firewall-/Kernel-Änderungen den Zugriff beeinflussen können)."
         ),
         "remediation_risk_warning": (
             "GEFAHR — SYSTEMÄNDERUNG:\n"
@@ -1472,7 +1472,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         ),
         "findings_title": "Befunde & Korrekturskripte",
         "findings_subtitle": "Wähle Befunde aus, um ein kommentiertes Bash-Skript zu erzeugen, das du selbst prüfst und ausführst.",
-        "readonly_banner": "Schreibgeschützter Modus: Sentinux ändert dein System niemals selbst. Es erstellt ein kommentiertes Bash-Skript (.sh) mit Backups und --dry-run, das du selbst ausführst.",
+        "readonly_banner": "Schreibgeschützter Modus: Sentinux ändert dein System niemals selbst. Es erstellt ein kommentiertes Bash-Skript (.sh) mit Backups, das standardmäßig simuliert (--apply zum Anwenden erforderlich).",
         "findings_search_ph": "Suchen (SSH, Firewall, Paket, Dienst...)",
         "filter_all": "Alle",
         "filter_critical": "Kritisch",
@@ -1490,9 +1490,9 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "btn_save_script": "Als .sh speichern",
         "script_copied": "Skript in die Zwischenablage kopiert.",
         "script_saved_title": "Korrekturskript gespeichert",
-        "script_saved_body": "Skript gespeichert unter:\n{path}\n\nSorgfältig prüfen, dann testen und ausführen:\n  sudo bash {path} --dry-run\n  sudo bash {path}",
+        "script_saved_body": "Skript gespeichert unter:\n{path}\n\nSorgfältig prüfen, simulieren (Standard) und dann explizit anwenden:\n  bash {path}\n  sudo bash {path} --apply",
         "script_dialog_title": "Generiertes Korrekturskript (Nur Lesen)",
-        "script_run_hint": "Sentinux führt keine Systemänderungen aus. Prüfe jede Zeile und teste zuerst mit --dry-run:",
+        "script_run_hint": "Sentinux führt keine Systemänderungen aus. Prüfe jede Zeile — das Skript simuliert standardmäßig und wendet Änderungen erst mit --apply (Alias --exec) an:",
         "empty_report_title": "Kein Bericht geladen",
         "empty_report_desc": "Starte ein neues Audit oder öffne einen gespeicherten Bericht unter «KI-Datenschutz & Skripte».",
         "empty_filter_title": "Keine passenden Befunde",

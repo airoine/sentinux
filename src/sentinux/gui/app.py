@@ -2782,7 +2782,7 @@ class SentinuxWindow(Gtk.ApplicationWindow):
 
         box.append(make_label(t("script_run_hint"), css_classes=["body-text"]))
         cmd_hint = make_label(
-            f"sudo bash {record.script_path} --dry-run\nsudo bash {record.script_path}",
+            f"bash {record.script_path}\nsudo bash {record.script_path} --apply",
             css_classes=["code-block"],
             selectable=True,
         )

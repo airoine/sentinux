@@ -22,7 +22,7 @@ REMEDIATION_RISK_WARNING_FR = (
     "Sentinux n'applique aucune modification automatique.\n"
     "Relisez attentivement chaque commande du script généré avant de le lancer avec sudo :\n"
     "toute modification sur SSH, le pare-feu, sysctl ou les paquets peut planter le PC "
-    "ou couper votre connexion distante. Testez toujours avec --dry-run d'abord."
+    "ou couper votre connexion distante. Le script simule par défaut : lancez-le d'abord sans option avant d'utiliser --apply."
 )
 
 # Catastrophic command patterns that must ALWAYS be blocked even if proposed by an AI.

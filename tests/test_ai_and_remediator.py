@@ -1,6 +1,7 @@
 """Tests for AI analyzer, AI remediation safety filtering, model discovery, and read-only Bash script generation."""
 
 import json
+import os
 import subprocess
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -109,7 +110,7 @@ def test_ai_remediation_rejects_dangerous_llm_output():
     assert err is not None and "rejeté" in err
 
 
-def test_script_generator_is_readonly_produces_valid_bash_with_dry_run(tmp_path):
+def test_script_generator_is_readonly_produces_valid_bash_dry_run_by_default(tmp_path):
     target_file = tmp_path / "sample.conf"
     target_file.write_text("insecure\n", encoding="utf-8")
     report = _sample_report(target_file)
@@ -128,20 +129,57 @@ def test_script_generator_is_readonly_produces_valid_bash_with_dry_run(tmp_path)
     assert out_script.exists()
     assert "#!/usr/bin/env bash" in record.script_content
     assert "backup_file" in record.script_content
+    assert "DRY_RUN=1" in record.script_content
+    assert "--apply" in record.script_content
+    assert "--exec" in record.script_content
     assert "--dry-run" in record.script_content
     assert record.items[0].status == "ready"
 
     # 2. Generated script passes `bash -n` syntax validation
-    syntax = subprocess.run(["bash", "-n", str(out_script)], capture_output=True, text=True)
+    syntax = subprocess.run(["bash", "-n", str(out_script)], capture_output=True, encoding="utf-8", errors="replace")
     assert syntax.returncode == 0, syntax.stderr
 
-    # 3. Running generated script with --dry-run succeeds and STILL does not alter target_file
-    dry = subprocess.run(["bash", str(out_script), "--dry-run"], capture_output=True, text=True)
-    assert dry.returncode == 0, dry.stderr
-    assert "[DRY-RUN]" in dry.stdout
+    # 3. Running generated script with NO arguments simulates by default (no root needed) and never alters target_file
+    default_run = subprocess.run(["bash", str(out_script)], capture_output=True, encoding="utf-8", errors="replace")
+    assert default_run.returncode == 0, default_run.stderr
+    assert "[DRY-RUN]" in default_run.stdout
+    assert "--apply" in default_run.stdout
     assert target_file.read_text(encoding="utf-8") == "insecure\n"
 
-    # 4. Script is listed in generated scripts history
+    # 4. Backwards-compatible explicit --dry-run and -n still simulate safely
+    for flag in ("--dry-run", "-n"):
+        dry = subprocess.run(["bash", str(out_script), flag], capture_output=True, encoding="utf-8", errors="replace")
+        assert dry.returncode == 0, dry.stderr
+        assert "[DRY-RUN]" in dry.stdout
+        assert target_file.read_text(encoding="utf-8") == "insecure\n"
+
+    # 5. --help shows usage including --apply and --exec and exits 0
+    help_run = subprocess.run(["bash", str(out_script), "--help"], capture_output=True, encoding="utf-8", errors="replace")
+    assert help_run.returncode == 0, help_run.stderr
+    assert "--apply" in help_run.stdout
+    assert "--exec" in help_run.stdout
+    assert target_file.read_text(encoding="utf-8") == "insecure\n"
+
+    # 6. Unknown / typo flags (e.g. --dryrun) and conflicting flags MUST be rejected without altering target_file
+    for bad_args in (["--dryrun"], ["--unknown"], ["--apply", "--dry-run"], ["--exec", "-n"]):
+        bad = subprocess.run(["bash", str(out_script), *bad_args], capture_output=True, encoding="utf-8", errors="replace")
+        assert bad.returncode == 2
+        assert target_file.read_text(encoding="utf-8") == "insecure\n"
+
+    # 7. --apply and its alias --exec switch out of dry-run and enforce root check (when non-root)
+    if os.geteuid() != 0:
+        for apply_flag in ("--apply", "--exec"):
+            non_root = subprocess.run(
+                ["bash", str(out_script), apply_flag],
+                capture_output=True,
+                encoding="utf-8",
+                errors="replace",
+            )
+            assert non_root.returncode == 1
+            assert "root" in non_root.stderr.lower()
+            assert target_file.read_text(encoding="utf-8") == "insecure\n"
+
+    # 8. Script is listed in generated scripts history
     saved = list_generated_scripts()
     assert any(s.script_id == record.script_id for s in saved)
 

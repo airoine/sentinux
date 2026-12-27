@@ -711,8 +711,8 @@ def _interactive_script_flow(
         Panel(
             f"[bold green]Script généré (Sentinux n'a rien modifié sur le système) :[/bold green]\n"
             f"  Fichier : [cyan]{record.script_path}[/cyan]\n"
-            f"  Tester sans modifier : [bold]sudo bash {record.script_path} --dry-run[/bold]\n"
-            f"  Exécuter après relecture : [bold]sudo bash {record.script_path}[/bold]",
+            f"  Simulation par défaut (sans sudo) : [bold]bash {record.script_path}[/bold]\n"
+            f"  Appliquer après relecture         : [bold]sudo bash {record.script_path} --apply[/bold] [dim](ou --exec)[/dim]",
             title="Script de correction prêt",
             border_style="green",
         )
@@ -977,7 +977,7 @@ def audit(
         )
         console.print(
             f"[green]Script Bash de correction généré (non exécuté) :[/green] {record.script_path}\n"
-            f"[dim]Simulation : sudo bash {record.script_path} --dry-run[/dim]"
+            f"[dim]Simulation par défaut : bash {record.script_path} | Application : sudo bash {record.script_path} --apply (ou --exec)[/dim]"
         )
 
 
@@ -1141,8 +1141,8 @@ def script(
         else:
             console.print(
                 f"[green]Script généré (lecture seule) :[/green] {record.script_path}\n"
-                f"  Simulation : [bold]sudo bash {record.script_path} --dry-run[/bold]\n"
-                f"  Application : [bold]sudo bash {record.script_path}[/bold]"
+                f"  Simulation par défaut : [bold]bash {record.script_path}[/bold]\n"
+                f"  Application réelle    : [bold]sudo bash {record.script_path} --apply[/bold] [dim](ou --exec)[/dim]"
             )
     else:
         _interactive_script_flow(report, ai_config, output=output, use_ai=use_ai)

@@ -4,6 +4,16 @@ All notable changes to **Sentinux** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.5.0] - 2026-12-27
+
+### Changed
+- **Safe-by-default Bash remediation scripts (dry-run by default; explicit `--apply` / `--exec` to modify)**:
+  - Generated remediation scripts (`script_generator.py`) now run in **simulation (`DRY_RUN=1`) mode by default** when invoked without options (`bash <script>.sh`, no `sudo` required), preventing accidental system changes.
+  - Applying modifications now requires an explicit **`--apply`** flag (or its alias **`--exec`**) as `root` (`sudo bash <script>.sh --apply`).
+  - Preserved backwards compatibility with `--dry-run` / `-n`, added `-h` / `--help` usage output, and added strict argument validation that rejects unknown options (e.g. typos like `--dryrun`) or conflicting flags (`--apply --dry-run`) with exit code `2` without touching the system.
+  - Updated CLI output panels, GTK 4 script dialogs, safety disclaimers, localized strings (EN/FR/ES/DE), and `README.md` examples accordingly.
+  - Thanks to **Frédéric L.** for testing Sentinux and suggesting this safer dry-run-by-default workflow.
+
 ## [1.4.4] - 2026-12-27
 
 ### Fixed
