@@ -47,6 +47,8 @@ def test_ubuntu_hardening_detects_weak_ssh_firewall_and_uid0():
     assert "mac-apparmor-disabled" in ids
     assert "updates-unattended-disabled" in ids
     assert "kernel-sysctl-hardening" in ids
+    sysctl_f = next(f for f in findings if f.id == "kernel-sysctl-hardening")
+    assert "kernel.randomize_va_space=0" in sysctl_f.summary
     assert "users-extra-uid0" in ids
     assert "service-telnet-socket" in ids
 

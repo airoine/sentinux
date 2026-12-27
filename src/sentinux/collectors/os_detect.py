@@ -71,7 +71,7 @@ def detect_os(executor: CommandExecutor) -> OSInfo:
 
     fw_svc_res = executor.run(
         "for svc in ufw firewalld nftables iptables ip6tables netfilter-persistent ferm shorewall; do "
-        "systemctl is-active --quiet $svc 2>/dev/null && echo $svc; done"
+        "systemctl is-active --quiet $svc 2>/dev/null && echo $svc; done; true"
     )
     active_fw_svcs = {ln.strip() for ln in fw_svc_res.stdout.splitlines() if ln.strip()}
 

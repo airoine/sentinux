@@ -352,6 +352,7 @@ def run_full_audit(
 
         metadata: dict[str, object] = {
             "deep_scan": options.deep_scan,
+            "hardening_checked": options.include_hardening,
             "commands_total": len(recorder.entries),
             "commands_denied": sum(1 for e in recorder.entries if e.status == "denied"),
         }

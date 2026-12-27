@@ -290,6 +290,22 @@ class RecordingExecutor(CommandExecutor):
         )
         return exists
 
+    def command_exists(self, binary: str) -> bool:
+        t0 = time.perf_counter()
+        exists = self._inner.command_exists(binary)
+        dur_ms = int((time.perf_counter() - t0) * 1000)
+        self._append(
+            kind="command_exists",
+            command=f"command -v {binary}",
+            use_sudo=self._default_sudo,
+            returncode=0 if exists else 1,
+            duration_ms=dur_ms,
+            output_lines=1 if exists else 0,
+            status="ok" if exists else "empty",
+            note="found" if exists else "not installed",
+        )
+        return exists
+
     def record_external_event(
         self,
         *,

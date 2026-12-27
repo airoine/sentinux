@@ -86,6 +86,52 @@ def test_compute_audit_diff_detects_regressions_and_fixes():
     assert "nouvelle(s)" in body
 
 
+def test_diff_ignores_ephemeral_udp_rotation_but_tracks_tcp_and_fixed_udp():
+    prev = AuditReport(
+        report_id="rep-1",
+        security_score=80,
+        risk_grade="B",
+        network=NetworkAuditResult(
+            listening_sockets=[
+                ListeningSocket(protocol="udp", local_address="*", local_port=50279, exposed_externally=True, process_name="firefox-bin"),
+                ListeningSocket(protocol="udp", local_address="0.0.0.0", local_port=5353, exposed_externally=True, process_name="avahi-daemon"),
+            ]
+        ),
+    )
+    curr_same = AuditReport(
+        report_id="rep-2",
+        security_score=80,
+        risk_grade="B",
+        network=NetworkAuditResult(
+            listening_sockets=[
+                ListeningSocket(protocol="udp", local_address="*", local_port=52379, exposed_externally=True, process_name="firefox-bin"),
+                ListeningSocket(protocol="udp", local_address="0.0.0.0", local_port=5353, exposed_externally=True, process_name="avahi-daemon"),
+            ]
+        ),
+    )
+    d_clean = compute_audit_diff(curr_same, prev)
+    assert d_clean.new_exposed_ports == []
+    assert d_clean.closed_exposed_ports == []
+    assert d_clean.has_regressions is False
+
+    # High TCP port and fixed UDP port (< 32768) must still trigger regressions
+    curr_reg = AuditReport(
+        report_id="rep-3",
+        security_score=80,
+        risk_grade="B",
+        network=NetworkAuditResult(
+            listening_sockets=[
+                ListeningSocket(protocol="udp", local_address="0.0.0.0", local_port=5353, exposed_externally=True, process_name="avahi-daemon"),
+                ListeningSocket(protocol="udp", local_address="0.0.0.0", local_port=161, exposed_externally=True, process_name="snmpd"),
+                ListeningSocket(protocol="tcp", local_address="0.0.0.0", local_port=44444, exposed_externally=True, process_name="nc"),
+            ]
+        ),
+    )
+    d_reg = compute_audit_diff(curr_reg, prev)
+    assert len(d_reg.new_exposed_ports) == 2
+    assert d_reg.has_regressions is True
+
+
 def test_consecutive_audits_auto_populate_diff_and_cli_diff_works():
     opts = AuditOptions(
         include_packages=False,

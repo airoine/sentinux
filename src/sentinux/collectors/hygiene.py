@@ -111,48 +111,116 @@ def scan_persistence_lines(source_label: str, content: str) -> list[str]:
     return hits
 
 
-def _check_ssh_private_keys(executor: CommandExecutor) -> list[Finding]:
-    findings: list[Finding] = []
-    res = executor.run(
-        "find \"$HOME/.ssh\" -maxdepth 1 -type f ! -name '*.pub' ! -name 'known_hosts*' "
-        "! -name 'authorized_keys*' ! -name 'config' -printf '%m %p\\n' 2>/dev/null",
-        timeout=10,
-    )
-    if not res.ok or not res.stdout.strip():
-        return findings
+def _resolve_audit_homes(executor: CommandExecutor) -> tuple[list[tuple[str, str]], str | None]:
+    """Resolve user home directories to audit (handling `sudo`, where `$HOME` becomes `/root`).
 
+    Returns `(homes, sudo_user)` where each entry in `homes` is `(home_expr, display_prefix)`.
+    When running under `sudo`, both the invoking user's home (`/home/<user>`) and `/root` are
+    inspected so workstation SSH keys, `.env` files, shell histories, and autostart/user units
+    are never silently skipped. Falls back to `("$HOME", "~")` when mocked or empty.
+    """
+    res = executor.run(
+        'if [ -n "$SUDO_USER" ] && [ "$SUDO_USER" != "root" ]; then '
+        'u_home=$(getent passwd "$SUDO_USER" 2>/dev/null | cut -d: -f6); '
+        '[ -n "$u_home" ] && printf "sudo_user:%s\\nsudo_home:%s\\n" "$SUDO_USER" "$u_home"; '
+        'fi; '
+        '[ -n "$HOME" ] && printf "home:%s\\n" "$HOME"; true',
+        timeout=5,
+    )
+    sudo_user: str | None = None
+    sudo_home: str | None = None
+    current_home: str | None = None
+
+    for raw in res.stdout.splitlines():
+        line = raw.strip()
+        if line.startswith("sudo_user:"):
+            val = line.split(":", 1)[1].strip()
+            if val and val != "root":
+                sudo_user = val
+        elif line.startswith("sudo_home:"):
+            val = line.split(":", 1)[1].strip().rstrip("/")
+            if val.startswith("/"):
+                sudo_home = val
+        elif line.startswith("home:"):
+            val = line.split(":", 1)[1].strip().rstrip("/")
+            if val.startswith("/"):
+                current_home = val
+
+    homes: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for candidate in (sudo_home, current_home):
+        if candidate and candidate not in seen:
+            seen.add(candidate)
+            homes.append((candidate, candidate))
+
+    if not homes:
+        homes.append(("$HOME", "~"))
+
+    return homes, sudo_user
+
+
+def _shell_home_path(home: str, rel: str = "") -> str:
+    """Format a home-relative path safely for shell execution while keeping `$HOME` expandable."""
+    joined = f"{home}/{rel}" if rel else home
+    if home == "$HOME":
+        return f'"{joined}"'
+    return shlex.quote(joined)
+
+
+def _check_ssh_private_keys(
+    executor: CommandExecutor,
+    homes: list[tuple[str, str]],
+) -> list[Finding]:
+    findings: list[Finding] = []
     no_passphrase_keys: list[str] = []
     bad_perm_keys: list[str] = []
     weak_algo_keys: list[str] = []
+    seen_paths: set[str] = set()
 
-    for line in res.stdout.splitlines():
-        parts = line.strip().split(" ", 1)
-        if len(parts) != 2:
+    has_keygen: bool | None = None
+    for home, _prefix in homes:
+        ssh_dir = _shell_home_path(home, ".ssh")
+        res = executor.run(
+            f"find {ssh_dir} -maxdepth 1 -type f ! -name '*.pub' ! -name 'known_hosts*' "
+            "! -name 'authorized_keys*' ! -name 'config' -printf '%m %p\\n' 2>/dev/null || true",
+            timeout=10,
+        )
+        if not res.ok or not res.stdout.strip():
             continue
-        perm, path = parts[0], parts[1].strip()
-        header_res = executor.run(f"head -n 3 {shlex.quote(path)} 2>/dev/null", timeout=5)
-        if "PRIVATE KEY" not in header_res.stdout:
-            continue
 
-        if perm not in ("600", "400"):
-            bad_perm_keys.append(f"{path} (mode {perm})")
+        for line in res.stdout.splitlines():
+            parts = line.strip().split(" ", 1)
+            if len(parts) != 2:
+                continue
+            perm, path = parts[0], parts[1].strip()
+            if path in seen_paths:
+                continue
+            seen_paths.add(path)
 
-        # Test whether key has an empty passphrase safely without exposing key material
-        if executor.command_exists("ssh-keygen"):
-            chk = executor.run(
-                f"ssh-keygen -y -P '' -f {shlex.quote(path)} >/dev/null 2>&1",
-                timeout=5,
-            )
-            if chk.ok:
-                no_passphrase_keys.append(path)
+            header_res = executor.run(f"head -n 3 {shlex.quote(path)} 2>/dev/null || true", timeout=5)
+            if "PRIVATE KEY" not in header_res.stdout:
+                continue
 
-            fp = executor.run(f"ssh-keygen -l -f {shlex.quote(path)} 2>/dev/null", timeout=5)
-            if fp.ok and fp.stdout.strip():
-                low_fp = fp.stdout.lower()
-                bits_m = re.match(r"^(\d+)\s+", fp.stdout.strip())
-                bits = int(bits_m.group(1)) if bits_m else 4096
-                if "(dsa)" in low_fp or ("(rsa)" in low_fp and bits < 2048):
-                    weak_algo_keys.append(f"{path} ({bits} bits)")
+            if perm not in ("600", "400"):
+                bad_perm_keys.append(f"{path} (mode {perm})")
+
+            if has_keygen is None:
+                has_keygen = executor.command_exists("ssh-keygen")
+            if has_keygen:
+                chk = executor.run(
+                    f"ssh-keygen -y -P '' -f {shlex.quote(path)} >/dev/null 2>&1",
+                    timeout=5,
+                )
+                if chk.ok:
+                    no_passphrase_keys.append(path)
+
+                fp = executor.run(f"ssh-keygen -l -f {shlex.quote(path)} 2>/dev/null || true", timeout=5)
+                if fp.ok and fp.stdout.strip():
+                    low_fp = fp.stdout.lower()
+                    bits_m = re.match(r"^(\d+)\s+", fp.stdout.strip())
+                    bits = int(bits_m.group(1)) if bits_m else 4096
+                    if "(dsa)" in low_fp or ("(rsa)" in low_fp and bits < 2048):
+                        weak_algo_keys.append(f"{path} ({bits} bits)")
 
     if no_passphrase_keys:
         findings.append(
@@ -176,6 +244,14 @@ def _check_ssh_private_keys(executor: CommandExecutor) -> list[Finding]:
 
     if bad_perm_keys:
         cmds = [f"chmod 600 {shlex.quote(p.split(' (mode ', 1)[0])}" for p in bad_perm_keys]
+        ssh_dirs = sorted(
+            {
+                p.split(" (mode ", 1)[0].rsplit("/", 1)[0]
+                for p in bad_perm_keys
+                if "/" in p.split(" (mode ", 1)[0]
+            }
+        )
+        dir_cmds = [f"chmod 700 {shlex.quote(d)}" for d in ssh_dirs] or ['chmod 700 "$HOME/.ssh"']
         findings.append(
             Finding(
                 id="hygiene-ssh-key-perms",
@@ -189,8 +265,8 @@ def _check_ssh_private_keys(executor: CommandExecutor) -> list[Finding]:
                 remediation=RemediationAction(
                     id="fix-ssh-key-perms",
                     title="Restreindre les permissions des clés privées SSH à 600",
-                    description="Applique chmod 700 sur ~/.ssh et chmod 600 sur les clés privées.",
-                    commands=["chmod 700 \"$HOME/.ssh\"", *cmds],
+                    description="Applique chmod 700 sur les dossiers .ssh et chmod 600 sur les clés privées.",
+                    commands=[*dir_cmds, *cmds],
                     risk_level=RiskLevel.LOW,
                     requires_root=False,
                     crash_warning="Sans risque ; OpenSSH exige d'ailleurs des permissions 600.",
@@ -215,44 +291,117 @@ def _check_ssh_private_keys(executor: CommandExecutor) -> list[Finding]:
     return findings
 
 
-def _check_exposed_credential_files(executor: CommandExecutor, *, deep_scan: bool = False) -> list[Finding]:
+_NON_SECRET_ENV_SUFFIXES = (
+    ".example",
+    ".sample",
+    ".template",
+    ".dist",
+    ".defaults",
+    ".schema",
+    ".spec",
+    ".test",
+)
+
+_PUBLIC_PEM_BASENAMES = {
+    "ca-bundle.pem",
+    "cacert.pem",
+    "cacerts.pem",
+    "ca-certificates.pem",
+    "rootca.pem",
+    "root-ca.pem",
+    "fullchain.pem",
+    "chain.pem",
+    "cert.pem",
+    "certs.pem",
+    "public.pem",
+    "pubkey.pem",
+    "capubkey.pem",
+}
+
+
+def _is_non_secret_env_or_public_pem(path: str, executor: CommandExecutor) -> bool:
+    """Return True if a matched `.env.*` / `*.pem` path is a public template or CA/cert bundle."""
+    base = path.rsplit("/", 1)[-1].lower()
+    if base.startswith(".env.") and base.endswith(_NON_SECRET_ENV_SUFFIXES):
+        return True
+    if base.endswith(".pem"):
+        if (
+            base in _PUBLIC_PEM_BASENAMES
+            or "ca-bundle" in base
+            or "cacert" in base
+            or base.endswith(("-pub.pem", "_pub.pem", ".pub.pem", "-public.pem", "-cert.pem"))
+        ):
+            return True
+        # Ambiguous .pem filename: only treat as secret if it actually contains a PRIVATE KEY
+        chk = executor.run(
+            f"grep -q 'PRIVATE KEY' {shlex.quote(path)} 2>/dev/null && echo yes || echo no",
+            timeout=5,
+        )
+        if chk.stdout.strip() == "no":
+            return True
+    return False
+
+
+def _check_exposed_credential_files(
+    executor: CommandExecutor,
+    homes: list[tuple[str, str]],
+    *,
+    deep_scan: bool = False,
+) -> list[Finding]:
     findings: list[Finding] = []
-    rel_list = " ".join(f'"$HOME/{p}"' for p in SENSITIVE_CRED_FILES)
-    res = executor.run(
-        f"for f in {rel_list}; do [ -f \"$f\" ] && stat -c '%a %n' \"$f\" 2>/dev/null; done",
-        timeout=10,
-    )
     bad_perm_files: list[str] = []
     plaintext_cred_files: list[str] = []
+    seen_bad: set[str] = set()
+    seen_plain: set[str] = set()
 
-    for line in res.stdout.splitlines():
-        parts = line.strip().split(" ", 1)
-        if len(parts) != 2:
-            continue
-        perm, path = parts[0], parts[1].strip()
-        if len(perm) >= 3 and (perm[-1] != "0" or perm[-2] != "0"):
-            bad_perm_files.append(f"{path} (mode {perm})")
-        if path.endswith((".git-credentials", ".netrc")):
-            plaintext_cred_files.append(path)
-
-    # Check for world/group-readable .env (and in deep_scan also *.pem/*.key up to depth 5, excluding caches)
-    if deep_scan:
-        env_cmd = (
-            "find \"$HOME\" -maxdepth 5 "
-            "\\( -name '.cache' -o -name 'node_modules' -o -name '.venv' -o -name '.git' -o -name 'Trash' \\) -prune -o "
-            "-type f \\( -name '.env' -o -name '.env.*' -o -name '*.pem' -o -name '*.key' \\) "
-            "-perm /077 -printf '%m %p\\n' 2>/dev/null | head -n 40"
+    for home, _prefix in homes:
+        rel_list = " ".join(_shell_home_path(home, p) for p in SENSITIVE_CRED_FILES)
+        res = executor.run(
+            f"for f in {rel_list}; do [ -f \"$f\" ] && stat -c '%a %n' \"$f\" 2>/dev/null; done; true",
+            timeout=10,
         )
-        env_timeout = 25
-    else:
-        env_cmd = "find \"$HOME\" -maxdepth 3 -type f -name '.env' -perm /077 -printf '%m %p\\n' 2>/dev/null | head -n 15"
-        env_timeout = 10
+        for line in res.stdout.splitlines():
+            parts = line.strip().split(" ", 1)
+            if len(parts) != 2:
+                continue
+            perm, path = parts[0], parts[1].strip()
+            if len(perm) >= 3 and (perm[-1] != "0" or perm[-2] != "0"):
+                entry = f"{path} (mode {perm})"
+                if entry not in seen_bad:
+                    seen_bad.add(entry)
+                    bad_perm_files.append(entry)
+            if path.endswith((".git-credentials", ".netrc")) and path not in seen_plain:
+                seen_plain.add(path)
+                plaintext_cred_files.append(path)
 
-    env_res = executor.run(env_cmd, timeout=env_timeout)
-    for line in env_res.stdout.splitlines():
-        parts = line.strip().split(" ", 1)
-        if len(parts) == 2:
-            bad_perm_files.append(f"{parts[1].strip()} (mode {parts[0]})")
+        # Check for world/group-readable .env (and in deep_scan also *.pem/*.key up to depth 5, excluding caches)
+        home_arg = _shell_home_path(home)
+        if deep_scan:
+            env_cmd = (
+                f"find {home_arg} -maxdepth 5 "
+                "\\( -name '.cache' -o -name 'node_modules' -o -name '.venv' -o -name '.git' -o -name 'Trash' \\) -prune -o "
+                "-type f \\( -name '.env' -o -name '.env.*' -o -name '*.pem' -o -name '*.key' \\) "
+                "-perm /077 -printf '%m %p\\n' 2>/dev/null | head -n 40 || true"
+            )
+            env_timeout = 25
+        else:
+            env_cmd = (
+                f"find {home_arg} -maxdepth 3 -type f -name '.env' -perm /077 "
+                "-printf '%m %p\\n' 2>/dev/null | head -n 15 || true"
+            )
+            env_timeout = 10
+
+        env_res = executor.run(env_cmd, timeout=env_timeout)
+        for line in env_res.stdout.splitlines():
+            parts = line.strip().split(" ", 1)
+            if len(parts) == 2:
+                fpath = parts[1].strip()
+                if _is_non_secret_env_or_public_pem(fpath, executor):
+                    continue
+                entry = f"{fpath} (mode {parts[0]})"
+                if entry not in seen_bad:
+                    seen_bad.add(entry)
+                    bad_perm_files.append(entry)
 
     if bad_perm_files:
         cmds = [f"chmod 600 {shlex.quote(p.split(' (mode ', 1)[0])}" for p in bad_perm_files[:20]]
@@ -304,20 +453,33 @@ def _check_exposed_credential_files(executor: CommandExecutor, *, deep_scan: boo
     return findings
 
 
-def _check_shell_history_leaks(executor: CommandExecutor, *, deep_scan: bool = False) -> list[Finding]:
+def _check_shell_history_leaks(
+    executor: CommandExecutor,
+    homes: list[tuple[str, str]],
+    *,
+    deep_scan: bool = False,
+) -> list[Finding]:
     """Scan user shell history files locally — report ONLY counts and categories, NEVER secret values."""
     total_counts: dict[str, int] = {}
     affected_files: list[str] = []
     tail_lines = 5000 if deep_scan else 2000
-    for rel in (".bash_history", ".zsh_history", ".local/share/fish/fish_history"):
-        res = executor.run(f"[ -f \"$HOME/{rel}\" ] && tail -n {tail_lines} \"$HOME/{rel}\" 2>/dev/null", timeout=10)
-        if not res.ok or not res.stdout:
-            continue
-        counts = scan_shell_history_text(res.stdout)
-        if counts:
-            affected_files.append(f"~/{rel}")
-            for k, v in counts.items():
-                total_counts[k] = total_counts.get(k, 0) + v
+
+    for home, display_prefix in homes:
+        for rel in (".bash_history", ".zsh_history", ".local/share/fish/fish_history"):
+            hist_path = _shell_home_path(home, rel)
+            res = executor.run(
+                f"[ -f {hist_path} ] && tail -n {tail_lines} {hist_path} 2>/dev/null || true",
+                timeout=10,
+            )
+            if not res.ok or not res.stdout:
+                continue
+            counts = scan_shell_history_text(res.stdout)
+            if counts:
+                label = f"{display_prefix}/{rel}"
+                if label not in affected_files:
+                    affected_files.append(label)
+                for k, v in counts.items():
+                    total_counts[k] = total_counts.get(k, 0) + v
 
     if not total_counts:
         return []
@@ -344,7 +506,13 @@ def _check_shell_history_leaks(executor: CommandExecutor, *, deep_scan: bool = F
     ]
 
 
-def _check_persistence_and_runtime(executor: CommandExecutor, *, deep_scan: bool = False) -> list[Finding]:
+def _check_persistence_and_runtime(
+    executor: CommandExecutor,
+    homes: list[tuple[str, str]],
+    *,
+    sudo_user: str | None = None,
+    deep_scan: bool = False,
+) -> list[Finding]:
     findings: list[Finding] = []
 
     # 1. /etc/ld.so.preload hook (classic Linux rootkit/injection vector)
@@ -369,6 +537,11 @@ def _check_persistence_and_runtime(executor: CommandExecutor, *, deep_scan: bool
 
     # 2. Suspicious cron / autostart / user systemd persistence entries
     suspicious_hits: list[str] = []
+    if sudo_user:
+        user_cron = executor.run(f"crontab -u {shlex.quote(sudo_user)} -l 2>/dev/null || true", timeout=6)
+        if user_cron.stdout.strip():
+            suspicious_hits.extend(scan_persistence_lines(f"crontab({sudo_user})", user_cron.stdout))
+
     cron_res = executor.run("crontab -l 2>/dev/null || true", timeout=6)
     if cron_res.stdout.strip():
         suspicious_hits.extend(scan_persistence_lines("crontab", cron_res.stdout))
@@ -377,19 +550,22 @@ def _check_persistence_and_runtime(executor: CommandExecutor, *, deep_scan: bool
     if etc_cron.stdout.strip():
         suspicious_hits.extend(scan_persistence_lines("/etc/cron.d", etc_cron.stdout))
 
-    autostart = executor.run(
-        "grep -H '^Exec=' \"$HOME/.config/autostart\"/*.desktop 2>/dev/null || true",
-        timeout=6,
-    )
-    if autostart.stdout.strip():
-        suspicious_hits.extend(scan_persistence_lines("autostart", autostart.stdout))
+    for home, display_prefix in homes:
+        autostart_dir = _shell_home_path(home, ".config/autostart")
+        autostart = executor.run(
+            f"grep -H '^Exec=' {autostart_dir}/*.desktop 2>/dev/null || true",
+            timeout=6,
+        )
+        if autostart.stdout.strip():
+            suspicious_hits.extend(scan_persistence_lines(f"autostart({display_prefix})", autostart.stdout))
 
-    user_units = executor.run(
-        "grep -H '^ExecStart=' \"$HOME/.config/systemd/user\"/*.service 2>/dev/null || true",
-        timeout=6,
-    )
-    if user_units.stdout.strip():
-        suspicious_hits.extend(scan_persistence_lines("systemd-user", user_units.stdout))
+        user_units_dir = _shell_home_path(home, ".config/systemd/user")
+        user_units = executor.run(
+            f"grep -H '^ExecStart=' {user_units_dir}/*.service 2>/dev/null || true",
+            timeout=6,
+        )
+        if user_units.stdout.strip():
+            suspicious_hits.extend(scan_persistence_lines(f"systemd-user({display_prefix})", user_units.stdout))
 
     if deep_scan:
         sys_cron = executor.run(
@@ -509,9 +685,12 @@ def collect_hygiene_and_persistence_findings(
 ) -> list[Finding]:
     """Run all workstation/developer security hygiene and persistence checks (read-only, zero secrets stored)."""
     _ = os_info
+    homes, sudo_user = _resolve_audit_homes(executor)
     findings: list[Finding] = []
-    findings.extend(_check_ssh_private_keys(executor))
-    findings.extend(_check_exposed_credential_files(executor, deep_scan=deep_scan))
-    findings.extend(_check_shell_history_leaks(executor, deep_scan=deep_scan))
-    findings.extend(_check_persistence_and_runtime(executor, deep_scan=deep_scan))
+    findings.extend(_check_ssh_private_keys(executor, homes))
+    findings.extend(_check_exposed_credential_files(executor, homes, deep_scan=deep_scan))
+    findings.extend(_check_shell_history_leaks(executor, homes, deep_scan=deep_scan))
+    findings.extend(
+        _check_persistence_and_runtime(executor, homes, sudo_user=sudo_user, deep_scan=deep_scan)
+    )
     return findings

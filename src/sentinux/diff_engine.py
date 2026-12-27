@@ -14,15 +14,27 @@ SEV_RANK: dict[Severity, int] = {
 }
 
 
+EPHEMERAL_UDP_PORT_MIN = 32768
+
+
 def _exposed_ports_set(report: AuditReport) -> dict[str, str]:
-    """Return mapping of canonical port key -> readable label for externally exposed listeners."""
+    """Return mapping of canonical port key -> readable label for externally exposed listeners.
+
+    Transient ephemeral UDP client/WebRTC/QUIC/mDNS sockets (port >= 32768) are excluded from
+    baseline drift so rotating browser/mDNS sockets do not trigger false regression alerts.
+    All TCP listeners and all well-known/registered UDP ports (< 32768) remain tracked.
+    """
     out: dict[str, str] = {}
     if not report.network:
         return out
     for s in report.network.listening_sockets:
-        if s.exposed_externally:
-            key = f"{s.protocol.lower()}/{s.local_address}:{s.local_port}"
-            out[key] = f"{s.protocol.upper()} {s.local_address}:{s.local_port} ({s.process_name})"
+        if not s.exposed_externally:
+            continue
+        proto = s.protocol.lower()
+        if proto.startswith("udp") and s.local_port >= EPHEMERAL_UDP_PORT_MIN:
+            continue
+        key = f"{proto}/{s.local_address}:{s.local_port}"
+        out[key] = f"{proto.upper()} {s.local_address}:{s.local_port} ({s.process_name})"
     return out
 
 

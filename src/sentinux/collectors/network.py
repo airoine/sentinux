@@ -19,6 +19,26 @@ from sentinux.models import (
 # Ports commonly using encrypted transport
 ENCRYPTED_PORTS = {22, 443, 465, 587, 636, 853, 989, 990, 993, 995, 8443, 51820, 1194}
 
+# Always-encrypted or binary control ports skipped during tcpdump plaintext payload inspection
+# (587 STARTTLS is intentionally not skipped; DNS queries on 53/5353 are extracted separately)
+TCPDUMP_SKIP_PAYLOAD_PORTS = {
+    22,
+    53,
+    123,
+    443,
+    465,
+    636,
+    853,
+    989,
+    990,
+    993,
+    995,
+    1194,
+    5353,
+    8443,
+    51820,
+}
+
 # Plaintext protocols where credentials or personal data can leak on the wire
 PLAINTEXT_PORTS: dict[int, str] = {
     21: "FTP (non chiffré)",
@@ -119,6 +139,51 @@ def _luhn_valid(digits: str) -> bool:
     return total % 10 == 0
 
 
+def _is_plausible_plaintext_email(candidate: str, text: str, start: int, end: int) -> bool:
+    """Filter out binary/encrypted tcpdump -A noise that accidentally matches an email regex."""
+    if ".." in candidate or "@" not in candidate:
+        return False
+    local, domain = candidate.split("@", 1)
+    if len(local) < 2 or len(local) > 64 or len(domain) < 4 or len(domain) > 253:
+        return False
+    if not (local[0].isalnum() and local[-1].isalnum()):
+        return False
+    if re.search(r"[._%+-]{2,}", local):
+        return False
+
+    labels = domain.split(".")
+    if len(labels) < 2:
+        return False
+    tld = labels[-1]
+    if not (2 <= len(tld) <= 12 and tld.isalpha()):
+        return False
+    # Reject random mixed-case TLDs (e.g. ".mL", ".Au") typical of binary ASCII dumps
+    if not (tld.islower() or tld.isupper()):
+        return False
+
+    for lbl in labels[:-1]:
+        if not lbl or len(lbl) > 63:
+            return False
+        if not (lbl[0].isalnum() and lbl[-1].isalnum()):
+            return False
+        if not re.fullmatch(r"[A-Za-z0-9-]+", lbl):
+            return False
+
+    # Short 2-letter TLDs require slightly stronger local/domain labels to avoid random collisions
+    if len(tld) == 2 and (len(local) < 3 or len(labels[-2]) < 2):
+        return False
+
+    # Reject matches embedded directly inside tcpdump -A non-printable dot runs ("..foo@bar.wl..")
+    near_left = text[max(0, start - 3) : start]
+    near_right = text[end : min(len(text), end + 3)]
+    if ".." in near_left or ".." in near_right:
+        return False
+    surrounding = text[max(0, start - 8) : start] + text[end : min(len(text), end + 8)]
+    if surrounding.count(".") >= 5:
+        return False
+    return True
+
+
 def scan_payload_for_sensitive_leaks(
     payload_text: str,
     *,
@@ -133,6 +198,10 @@ def scan_payload_for_sensitive_leaks(
 
     for leak_type, severity, pattern, description in SENSITIVE_LEAK_PATTERNS:
         for match in pattern.finditer(payload_text):
+            if leak_type == "email_plaintext" and not _is_plausible_plaintext_email(
+                match.group(0), payload_text, match.start(), match.end()
+            ):
+                continue
             sample = _redact_match(match.group(0))
             dedup = (leak_type, sample)
             if dedup in seen_keys:
@@ -203,22 +272,38 @@ def _parse_ss_process(text: str) -> tuple[str, int | None]:
     return "unknown", None
 
 
+def _unwrap_ipv4_mapped(
+    ip: ipaddress.IPv4Address | ipaddress.IPv6Address,
+) -> ipaddress.IPv4Address | ipaddress.IPv6Address:
+    """Unwrap IPv4-mapped IPv6 addresses (e.g. ::ffff:127.0.0.1 -> 127.0.0.1)."""
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        return ip.ipv4_mapped
+    return ip
+
+
 def _is_private_or_local_ip(addr: str) -> bool:
-    if addr in ("*", "0.0.0.0", "::", "localhost"):
+    cleaned = addr.strip("[]").split("%", 1)[0].strip()
+    if cleaned in ("*", "0.0.0.0", "::", "localhost"):
         return True
     try:
-        ip = ipaddress.ip_address(addr.strip("[]"))
+        ip = _unwrap_ipv4_mapped(ipaddress.ip_address(cleaned))
         return ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast
     except ValueError:
         return False
 
 
 def _is_exposed_bind(addr: str) -> bool:
-    cleaned = addr.strip("[]")
+    cleaned = addr.strip("[]").split("%", 1)[0].strip().lower()
     if cleaned in ("127.0.0.1", "::1", "127.0.0.53", "127.0.0.54", "localhost"):
         return False
     if cleaned.startswith("127."):
         return False
+    try:
+        ip = _unwrap_ipv4_mapped(ipaddress.ip_address(cleaned))
+        if ip.is_loopback:
+            return False
+    except ValueError:
+        pass
     return True
 
 
@@ -333,6 +418,27 @@ def parse_ss_connections(
     return connections
 
 
+def _extract_tcpdump_port(endpoint: str) -> int | None:
+    """Extract numeric port from a `tcpdump -nn` endpoint like `10.0.0.5.80` or `2001:db8::1.443`."""
+    ep = endpoint.strip()
+    if not ep or "." not in ep:
+        return None
+    try:
+        ipaddress.ip_address(ep)
+        return None
+    except ValueError:
+        pass
+    host, port_str = ep.rsplit(".", 1)
+    if not port_str.isdigit():
+        return None
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        return None
+    port = int(port_str)
+    return port if 1 <= port <= 65535 else None
+
+
 def parse_tcpdump_capture(raw_output: str) -> tuple[list[SensitiveLeakAlert], list[str]]:
     """Analyze tcpdump ASCII capture output for sensitive leaks and DNS queries."""
     dns_queries: list[str] = []
@@ -347,20 +453,29 @@ def parse_tcpdump_capture(raw_output: str) -> tuple[list[SensitiveLeakAlert], li
             seen_dns.add(domain)
             dns_queries.append(domain)
 
-    # Split capture into packet blocks starting with timestamp
-    blocks = re.split(r"(?m)(?=^\d{2}:\d{2}:\d{2}\.\d+\s+IP)", raw_output)
+    # Split capture into packet blocks starting with timestamp (classic and `-i any` SLL2 formats)
+    blocks = re.split(r"(?m)(?=^\d{2}:\d{2}:\d{2}\.\d+\s+(?:[^\n]*?\s)?IP6?\s+)", raw_output)
     for block in blocks:
         if not block.strip():
             continue
-        header_line = block.splitlines()[0]
-        m = re.search(r"IP6?\s+([^\s>]+)\s+>\s+([^\s:]+):", header_line)
+        lines = block.splitlines()
+        header_line = lines[0]
+        payload_body = "\n".join(lines[1:])
+        if not payload_body.strip():
+            continue
+        m = re.search(r"\bIP6?\s+([^\s>]+)\s+>\s+(\S+?)(?::(?:\s|$))", header_line)
         src = m.group(1) if m else "local"
         dst = m.group(2) if m else "remote"
-        # Skip TLS ports for plaintext payload heuristics to reduce false positives
-        if any(dst.endswith(f".{p}") or src.endswith(f".{p}") for p in (443, 22, 853)):
+        src_port = _extract_tcpdump_port(src)
+        dst_port = _extract_tcpdump_port(dst)
+        # Skip always-encrypted / binary control ports (TLS, QUIC/443, SSH, DoT, DNS, VPN)
+        if (
+            src_port in TCPDUMP_SKIP_PAYLOAD_PORTS
+            or dst_port in TCPDUMP_SKIP_PAYLOAD_PORTS
+        ):
             continue
         found = scan_payload_for_sensitive_leaks(
-            block,
+            payload_body,
             protocol="tcp/udp-plaintext",
             source=src,
             destination=dst,
@@ -512,11 +627,17 @@ def build_network_findings(net: NetworkAuditResult) -> list[Finding]:
     """Convert network audit observations into actionable security findings."""
     findings: list[Finding] = []
 
+    sev_rank = {
+        Severity.INFO: 0,
+        Severity.LOW: 1,
+        Severity.MEDIUM: 2,
+        Severity.HIGH: 3,
+        Severity.CRITICAL: 4,
+    }
+
     # 1. Sensitive data leaks in plaintext traffic
     if net.leak_alerts:
-        highest = Severity.CRITICAL if any(
-            a.severity == Severity.CRITICAL for a in net.leak_alerts
-        ) else Severity.HIGH
+        highest = max((a.severity for a in net.leak_alerts), key=lambda x: sev_rank[x])
         evidence = "\n".join(
             f"[{a.severity.value.upper()}] {a.leak_type} -> {a.destination} (échantillon masqué: {a.redacted_sample})"
             for a in net.leak_alerts[:15]
@@ -572,7 +693,6 @@ def build_network_findings(net: NetworkAuditResult) -> list[Finding]:
             exposed_sensitive.append((sock, sev, desc))
 
     if exposed_sensitive:
-        sev_rank = {Severity.INFO: 0, Severity.LOW: 1, Severity.MEDIUM: 2, Severity.HIGH: 3, Severity.CRITICAL: 4}
         highest = max((s for _, s, _ in exposed_sensitive), key=lambda x: sev_rank[x])
         evidence = "\n".join(
             f"{sock.protocol} {sock.local_address}:{sock.local_port} ({sock.process_name}) — {desc}"

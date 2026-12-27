@@ -22,6 +22,7 @@ from sentinux.models import (
     Finding,
     OSInfo,
     RemediationAction,
+    TargetMode,
 )
 from sentinux.safety import validate_command_list
 from sentinux.secrets_vault import get_all_stored_secrets_for_redaction
@@ -40,6 +41,7 @@ Réponds STRICTEMENT en JSON valide (sans texte hors JSON) avec les clés suivan
 Règles :
 - Sois précis, concret et honnête (ne pas inventer de failles absentes du rapport).
 - Adapte toujours tes conseils à la distribution Linux détectée.
+- Tiens compte du bloc `security_controls` : si `firewall_status` vaut `"active"`, le pare-feu est DÉJÀ actif et fonctionnel (ne recommande PAS de l'activer). Si `mac_status` vaut `"active"`, AppArmor/SELinux est déjà actif. Si `ssh_server_listening` vaut `false`, ne donne pas d'avertissement de coupure SSH inutile.
 - Les observations marquées `is_known: true` (sévérité `known`) ont été volontairement validées par l'utilisateur comme connues et non critiques : ne les classe pas en priorités urgentes, mentionne-les seulement si pertinent.
 - Mentionne clairement quand un correctif présente un risque de coupure SSH ou d'instabilité système.
 """
@@ -127,6 +129,54 @@ def _build_offline_summary(report: AuditReport, lang: str | None = None) -> AISu
     )
 
 
+def _infer_security_controls(report: AuditReport) -> dict[str, Any]:
+    """Derive explicit security control states so the AI never recommends enabling active controls."""
+    finding_ids = {f.id for f in report.findings}
+    hardening_checked = report.metadata.get("hardening_checked", True) is not False
+
+    if not hardening_checked:
+        firewall_status = "not_checked"
+        mac_status = "not_checked"
+    else:
+        if "firewall-inactive" in finding_ids:
+            firewall_status = "inactive"
+        elif "firewall-unverified-no-root" in finding_ids:
+            firewall_status = "unverified_without_sudo"
+        elif "firewall-ipv6-unfiltered" in finding_ids:
+            firewall_status = "active_ipv4_only_ipv6_unfiltered"
+        elif report.os_info.firewall_tool in ("none", "unknown", ""):
+            firewall_status = "none"
+        else:
+            firewall_status = "active"
+
+        if "mac-selinux-not-enforcing" in finding_ids or "mac-apparmor-disabled" in finding_ids:
+            mac_status = "inactive"
+        elif report.os_info.mac_system in ("none", "unknown", ""):
+            mac_status = "none"
+        else:
+            mac_status = "active"
+
+    ssh_listening: bool | None
+    if report.target_mode == TargetMode.SSH or any(fid.startswith("ssh-") for fid in finding_ids):
+        ssh_listening = True
+    elif report.network is not None:
+        ssh_listening = any(
+            s.protocol.startswith("tcp")
+            and (s.local_port == 22 or (s.process_name or "").lower() == "sshd")
+            for s in report.network.listening_sockets
+        )
+    else:
+        ssh_listening = None
+
+    return {
+        "firewall_tool": report.os_info.firewall_tool,
+        "firewall_status": firewall_status,
+        "mac_system": report.os_info.mac_system,
+        "mac_status": mac_status,
+        "ssh_server_listening": ssh_listening,
+    }
+
+
 def _build_report_digest(report: AuditReport, *, strict_cloud: bool = False) -> str:
     """Create a compact JSON digest of the audit report suitable for an LLM context window.
 
@@ -143,6 +193,7 @@ def _build_report_digest(report: AuditReport, *, strict_cloud: bool = False) -> 
             "firewall_tool": report.os_info.firewall_tool,
             "mac_system": report.os_info.mac_system,
         },
+        "security_controls": _infer_security_controls(report),
         "security_score": report.security_score,
         "risk_grade": report.risk_grade,
         "findings": [

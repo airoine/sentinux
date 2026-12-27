@@ -4,6 +4,27 @@ All notable changes to **Sentinux** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.4.4] - 2026-12-27
+
+### Fixed
+- **IPv6 `tcpdump` parsing & plaintext leak false positives (`collectors/network.py`)**:
+  - Fixed `parse_tcpdump_capture()` block splitting to handle Linux `-i any` (SLL2) headers (`<iface> In|Out IP|IP6 ...`) in addition to classic `tcpdump` lines.
+  - Fixed IPv6 endpoint regex so destinations are no longer truncated at the first colon (`2001`), enabling accurate port extraction (`_extract_tcpdump_port()`) and proper skipping of always-encrypted / binary control ports (`443`, `22`, `853`, `465`, `636`, `993`, `995`, `8443`, `1194`, `51820`, `53`, `5353`, `123`) during plaintext payload scanning.
+  - Filtered `tcpdump -A` binary noise in `email_plaintext` matching (`_is_plausible_plaintext_email()`) and scanned only packet payload lines (excluding header lines).
+  - Fixed `build_network_findings()` severity aggregation to reflect the true highest severity of detected leak alerts (`LOW` for email-only alerts instead of inflating them to `HIGH`).
+- **IPv4-mapped IPv6 loopback detection (`collectors/network.py`)**:
+  - Unwrapped IPv4-mapped IPv6 addresses (`::ffff:127.0.0.1`) in `_is_exposed_bind()` and `_is_private_or_local_ip()` so dual-stack localhost services are no longer flagged as externally exposed.
+- **Accurate AI security control context & sysctl summary (`ai/analyzer.py`, `audit_service.py`, `collectors/hardening.py`)**:
+  - Added an explicit `security_controls` block (`firewall_tool`, `firewall_status`, `mac_system`, `mac_status`, `ssh_server_listening`) to the AI report digest and prompt guidance so AI summaries no longer recommend enabling an already active firewall or warn about SSH lockout when no SSH server is listening.
+  - Included exact non-compliant `sysctl` parameter names in `kernel-sysctl-hardening` summaries so they remain visible in Strict Cloud AI mode.
+- **Invoking user `$HOME` resolution under `sudo` & secret file filtering (`collectors/hygiene.py`, `collectors/hardening.py`)**:
+  - Under `sudo` (where `$HOME` resets to `/root`), workstation hygiene and `.ssh` permission checks now resolve `$SUDO_USER`'s real home directory and audit both the invoking user's home and `/root` (SSH keys, credential files, `.env`/`.pem`/`.key`, shell histories with exact file paths, `crontab -u <user>`, autostart, and `systemd --user` units).
+  - Filtered out non-secret `.env` templates (`.env.example`, `.env.sample`, `.env.template`, `.env.dist`) and public certificate / CA bundle `.pem` files (e.g. `ca-bundle.pem` or `.pem` files without `PRIVATE KEY`) from `hygiene-secret-file-perms`.
+- **Fast Deep Scan `dpkg --verify`, clean Command Log statuses & noise-free Diff (`collectors/packages.py`, `collectors/os_detect.py`, `collectors/hardware.py`, `executors/base.py`, `diff_engine.py`, `cli.py`, `gui/app.py`)**:
+  - Targeted `dpkg --verify` on all `required`/`important` system packages plus installed security-critical packages (~3–5s instead of timing out at 120s on 2,000+ desktop packages).
+  - Logged `RecordingExecutor.command_exists()` probes as `kind="command_exists"` (`empty` / `not installed`), preserved `dmidecode` permission-denied stderr so non-root runs classify it cleanly as `denied` instead of `error`, and added `; true` / `|| true` to optional existence checks.
+  - Excluded transient ephemeral UDP sockets (port ≥ 32768, e.g. browser QUIC/WebRTC and mDNS ephemeral ports) from baseline port-drift regressions in `diff_engine.py` while continuing to track all TCP ports and fixed UDP services (< 32768).
+
 ## [1.4.3] - 2026-12-27
 
 ### Added & Improved

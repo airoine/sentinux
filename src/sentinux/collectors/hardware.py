@@ -434,7 +434,9 @@ def collect_hardware_info(executor: CommandExecutor) -> HardwareInfo:
         info.swap_total_gb = round(swap_total_kb / (1024**2), 2)
         info.swap_used_gb = round(max(0, swap_total_kb - swap_free_kb) / (1024**2), 2)
 
-    dmi_mem_res = executor.run("LC_ALL=C dmidecode -t memory 2>/dev/null")
+    dmi_mem_res = executor.run(
+        "command -v dmidecode >/dev/null 2>&1 && LC_ALL=C dmidecode -t memory || true"
+    )
     if dmi_mem_res.ok and "Memory Device" in dmi_mem_res.stdout:
         modules = parse_dmidecode_memory(dmi_mem_res.stdout)
         info.ram_modules = modules

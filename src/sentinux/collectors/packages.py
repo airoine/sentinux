@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import shlex
 import time
 
 import httpx
@@ -270,12 +271,45 @@ def parse_package_integrity_output(output: str, package_manager: str) -> tuple[l
     return mod_critical, mod_other
 
 
-def _check_package_integrity(executor: CommandExecutor, os_info: OSInfo) -> list[Finding]:
-    """Deep-scan check: verify installed system binaries/libraries against distro package hashes."""
+_VALID_PKG_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9+._:-]*$")
+
+
+def _check_package_integrity(
+    executor: CommandExecutor,
+    os_info: OSInfo,
+    *,
+    installed_packages: dict[str, str] | None = None,
+) -> list[Finding]:
+    """Deep-scan check: verify critical system binaries/libraries against distro package hashes.
+
+    On APT systems with 2,000+ installed packages, running unbounded `dpkg --verify` hashes
+    every font/doc/locale file and frequently exceeds 120s. Targeting all `required`/`important`
+    system packages plus installed security-critical packages completes in a few seconds while
+    covering core binaries, libraries, auth/PAM, sudo, SSH, TLS, firewall, and server daemons.
+    """
     if os_info.package_manager == "apt":
-        res = executor.run("dpkg --verify 2>/dev/null | head -n 200", timeout=120)
+        prio_res = executor.run(
+            "dpkg-query -W -f='${Priority} ${binary:Package}\\n' 2>/dev/null "
+            "| awk '$1==\"required\" || $1==\"important\" {print $2}' || true",
+            timeout=15,
+        )
+        target_pkgs: set[str] = set()
+        for raw in prio_res.stdout.splitlines():
+            pkg = raw.strip()
+            if pkg and _VALID_PKG_NAME_RE.fullmatch(pkg):
+                target_pkgs.add(pkg)
+        if installed_packages:
+            for pkg in installed_packages:
+                if pkg in PRIORITY_PACKAGES and _VALID_PKG_NAME_RE.fullmatch(pkg):
+                    target_pkgs.add(pkg)
+
+        if target_pkgs:
+            pkg_args = " ".join(shlex.quote(p) for p in sorted(target_pkgs))
+            res = executor.run(f"dpkg --verify {pkg_args} 2>/dev/null | head -n 200 || true", timeout=90)
+        else:
+            res = executor.run("dpkg --verify 2>/dev/null | head -n 200 || true", timeout=90)
     elif os_info.package_manager == "dnf":
-        res = executor.run("rpm -Va --nomtime --nocaps 2>/dev/null | head -n 200", timeout=120)
+        res = executor.run("rpm -Va --nomtime --nocaps 2>/dev/null | head -n 200 || true", timeout=120)
     else:
         return []
 
@@ -469,7 +503,9 @@ def collect_package_audit(
         stats_out["packages_osv_checked"] = 0
 
     if deep_scan:
-        findings.extend(_check_package_integrity(executor, os_info))
+        findings.extend(
+            _check_package_integrity(executor, os_info, installed_packages=installed)
+        )
 
     if include_cve_lookup and installed:
         vulns, osv_note = query_osv_vulnerabilities(

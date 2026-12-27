@@ -1,10 +1,16 @@
 """Tests for AI analyzer, AI remediation safety filtering, model discovery, and read-only Bash script generation."""
 
+import json
 import subprocess
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from sentinux.ai.analyzer import analyze_report_with_ai, generate_ai_remediation
+from sentinux.ai.analyzer import (
+    _build_report_digest,
+    analyze_report_with_ai,
+    generate_ai_remediation,
+    preview_ai_payload,
+)
 from sentinux.ai.provider import list_available_models, resolve_default_or_latest_model
 from sentinux.config import (
     clear_saved_ai_model_pref,
@@ -19,10 +25,13 @@ from sentinux.models import (
     AuditReport,
     DistroFamily,
     Finding,
+    ListeningSocket,
+    NetworkAuditResult,
     OSInfo,
     RemediationAction,
     RiskLevel,
     Severity,
+    TargetMode,
 )
 from sentinux.script_generator import generate_remediation_script, list_generated_scripts
 
@@ -264,3 +273,54 @@ def test_model_preference_persistence_and_auto_latest_fallback():
         return_value=(["gemini-3.0-pro", "gemini-2.5-flash"], "2 models"),
     ):
         assert resolve_default_or_latest_model(cfg) == "gemini-3.0-pro"
+
+
+def test_ai_report_digest_includes_explicit_security_controls():
+    report = _sample_report(Path("/tmp/unused"))
+    report.network = NetworkAuditResult(
+        listening_sockets=[
+            ListeningSocket(
+                protocol="tcp",
+                local_address="::ffff:127.0.0.1",
+                local_port=33515,
+                exposed_externally=False,
+                process_name="sidecar-web-ser",
+            )
+        ]
+    )
+
+    digest = json.loads(_build_report_digest(report, strict_cloud=True))
+    ctrl = digest["security_controls"]
+    assert ctrl["firewall_tool"] == "ufw"
+    assert ctrl["firewall_status"] == "active"
+    assert ctrl["mac_status"] == "active"
+    assert ctrl["ssh_server_listening"] is False
+    assert digest["network"]["exposed_sockets"] == []
+
+    # Verify privacy scrubber keeps security_controls readable for cloud AI
+    scrubbed = preview_ai_payload(report, AIConfig(provider=AIProviderType.OPENAI, strict_cloud_mode=True))
+    assert not scrubbed.blocked
+    assert '"firewall_status": "active"' in scrubbed.scrubbed_text
+
+    # When firewall-inactive is present, firewall_status switches to inactive
+    report.findings.append(
+        Finding(
+            id="firewall-inactive",
+            category="firewall",
+            severity=Severity.HIGH,
+            title="Pare-feu inactif",
+            summary="UFW inactif.",
+        )
+    )
+    digest_inactive = json.loads(_build_report_digest(report))
+    assert digest_inactive["security_controls"]["firewall_status"] == "inactive"
+
+    # Remote SSH audits always mark ssh_server_listening=True
+    report.target_mode = TargetMode.SSH
+    digest_ssh = json.loads(_build_report_digest(report))
+    assert digest_ssh["security_controls"]["ssh_server_listening"] is True
+
+    # When hardening was skipped, firewall_status is explicitly not_checked
+    report.metadata["hardening_checked"] = False
+    digest_unchecked = json.loads(_build_report_digest(report))
+    assert digest_unchecked["security_controls"]["firewall_status"] == "not_checked"

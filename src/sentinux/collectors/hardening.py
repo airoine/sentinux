@@ -755,6 +755,11 @@ def check_kernel_sysctl(executor: CommandExecutor) -> list[Finding]:
         }
         highest_sev = max((item[4] for item in non_compliant), key=lambda s: severity_rank[s])
         evidence_lines = [f"{k} = {act} (recommandé: {exp})" for k, act, exp, _, _ in non_compliant]
+        short_params = ", ".join(
+            f"{k}={act} (recommandé: {exp})" for k, act, exp, _, _ in non_compliant[:4]
+        )
+        if len(non_compliant) > 4:
+            short_params += f" (+{len(non_compliant) - 4})"
         sysctl_lines = "\\n".join(f"{k} = {exp}" for k, _, exp, _, _ in non_compliant)
         findings.append(
             Finding(
@@ -762,7 +767,7 @@ def check_kernel_sysctl(executor: CommandExecutor) -> list[Finding]:
                 category="kernel",
                 severity=highest_sev,
                 title=f"{len(non_compliant)} paramètre(s) de durcissement noyau (sysctl) perfectible(s)",
-                summary="Certaines protections noyau/réseau (ASLR, SYN cookies, restrictions mémoire) ne sont pas optimales.",
+                summary=f"Paramètre(s) non optimal(aux) : {short_params}.",
                 evidence="\n".join(evidence_lines),
                 explanation="\n".join(f"• {k} : {desc}" for k, _, _, desc, _ in non_compliant),
                 recommendation="Appliquer les valeurs recommandées dans /etc/sysctl.d/99-sentinux-hardening.conf.",
@@ -844,11 +849,17 @@ def check_permissions_and_users(executor: CommandExecutor) -> list[Finding]:
                 )
             )
 
-    # 3. User SSH directory & private key permissions
+    # 3. User SSH directory & private key permissions (handles both invoking $SUDO_USER and $HOME)
     ssh_perm_res = executor.run(
-        "if [ -d \"$HOME/.ssh\" ]; then "
-        "stat -c '%a %n' \"$HOME/.ssh\" \"$HOME/.ssh/authorized_keys\" \"$HOME/.ssh\"/id_* 2>/dev/null; "
-        "fi"
+        'dirs="$HOME/.ssh"; '
+        'if [ -n "$SUDO_USER" ] && [ "$SUDO_USER" != "root" ]; then '
+        'u_home=$(getent passwd "$SUDO_USER" 2>/dev/null | cut -d: -f6); '
+        '[ -n "$u_home" ] && [ "$u_home" != "$HOME" ] && dirs="$u_home/.ssh $dirs"; '
+        'fi; '
+        'for d in $dirs; do '
+        'if [ -d "$d" ]; then '
+        'stat -c \'%a %n\' "$d" "$d/authorized_keys" "$d"/id_* 2>/dev/null || true; '
+        'fi; done; true'
     )
     bad_ssh_perms: list[tuple[str, str, str]] = []
     for line in ssh_perm_res.stdout.splitlines():

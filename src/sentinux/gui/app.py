@@ -2392,7 +2392,13 @@ class SentinuxWindow(Gtk.ApplicationWindow):
             )
             return
 
-        kind_map = {"command": "CMD", "read_file": "FILE", "file_exists": "TEST", "api": "API"}
+        kind_map = {
+            "command": "CMD",
+            "read_file": "FILE",
+            "file_exists": "TEST",
+            "command_exists": "TEST",
+            "api": "API",
+        }
         status_variant = {
             "ok": "known",
             "empty": "info",

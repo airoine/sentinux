@@ -471,7 +471,13 @@ def _render_command_log(
     tbl.add_column("Lignes", width=6, justify="right")
     tbl.add_column("Commande / Sonde")
 
-    kind_map = {"command": "CMD", "read_file": "FILE", "file_exists": "TEST", "api": "API"}
+    kind_map = {
+        "command": "CMD",
+        "read_file": "FILE",
+        "file_exists": "TEST",
+        "command_exists": "TEST",
+        "api": "API",
+    }
     for e in filtered:
         st_color = status_style.get(e.status, "white")
         cmd_txt = e.command

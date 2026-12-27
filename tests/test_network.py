@@ -1,6 +1,7 @@
 """Tests for inbound/outbound network analyzer and sensitive data leak detection."""
 
 from sentinux.collectors.network import (
+    build_network_findings,
     collect_network_audit,
     parse_ss_connections,
     parse_ss_listening,
@@ -8,7 +9,7 @@ from sentinux.collectors.network import (
     scan_payload_for_sensitive_leaks,
 )
 from sentinux.executors.base import CommandResult
-from sentinux.models import Severity
+from sentinux.models import NetworkAuditResult, SensitiveLeakAlert, Severity
 from tests.conftest import FakeExecutor
 
 
@@ -98,3 +99,95 @@ def test_collect_network_audit_flags_tmp_binary_outbound():
     assert "network-sensitive-exposed-ports" in ids
     susp = next(f for f in findings if f.id == "network-suspicious-outbound")
     assert susp.severity == Severity.CRITICAL
+
+
+def test_parse_ss_listening_treats_ipv4_mapped_loopback_as_local():
+    sample = (
+        'tcp LISTEN 0 50 [::ffff:127.0.0.1]:33515 *:* users:(("sidecar-web-ser",pid=48987,fd=9))\n'
+        'tcp LISTEN 0 50 [::ffff:127.0.0.1]:38429 *:* users:(("sidecar-web-ser",pid=48977,fd=9))\n'
+        'tcp LISTEN 0 128 [::1]:631 [::]:* users:(("cupsd",pid=900,fd=5))\n'
+        'tcp LISTEN 0 128 [0:0:0:0:0:0:0:1]:8080 [::]:* users:(("dev",pid=901,fd=5))\n'
+        'tcp LISTEN 0 128 [::ffff:192.168.1.50]:9000 *:* users:(("app",pid=902,fd=5))\n'
+    )
+    sockets = parse_ss_listening(sample)
+    by_port = {s.local_port: s for s in sockets}
+    assert by_port[33515].exposed_externally is False
+    assert by_port[38429].exposed_externally is False
+    assert by_port[631].exposed_externally is False
+    assert by_port[8080].exposed_externally is False
+    assert by_port[9000].exposed_externally is True
+
+
+def test_parse_tcpdump_ipv6_and_sll2_skips_encrypted_443_and_preserves_dst():
+    capture = (
+        "15:53:40.123456 wlp59s0 Out IP6 2a01:e0a:8c3:fda0::1.44686 > 2001:4860:4860::8888.443: UDP, length 1250\n"
+        "....E.%@foo.mL..jT..@bar.Au....ed..@baz.wl....password=ShouldNotMatchOn443\n"
+        "15:53:41.500000 wlp59s0 Out IP6 2a01:e0a:8c3:fda0::1.51234 > 2001:db8::10.80: Flags [P.]\n"
+        "POST /login HTTP/1.1\n"
+        "email=alice.dupont@example.org&password=PlainValue123\n"
+    )
+    alerts, _ = parse_tcpdump_capture(capture)
+    types = {a.leak_type for a in alerts}
+    assert "cleartext_password" in types
+    assert "email_plaintext" in types
+    # Encrypted IPv6 port 443 packet must be skipped, and IPv6 destination must NOT be truncated to "2001"
+    for alert in alerts:
+        assert alert.destination == "2001:db8::10.80"
+        assert "ShouldNotMatchOn443" not in alert.redacted_sample
+
+
+def test_scan_payload_filters_binary_email_noise_but_keeps_real_emails():
+    noisy = (
+        "....E.%.@foo.mL....jT..@bar.Au....ed..@baz.wl....ab@cd.xy....\n"
+        "E..4..@.@...POST /form?email=jean.dupont@societe-test.fr HTTP/1.1\n"
+    )
+    alerts = scan_payload_for_sensitive_leaks(noisy)
+    email_alerts = [a for a in alerts if a.leak_type == "email_plaintext"]
+    assert len(email_alerts) == 1
+    assert email_alerts[0].redacted_sample.startswith("jean")
+    assert email_alerts[0].redacted_sample.endswith(".fr")
+
+
+def test_build_network_findings_respects_leak_alert_severity():
+    net_low = NetworkAuditResult(
+        leak_alerts=[
+            SensitiveLeakAlert(
+                protocol="tcp/udp-plaintext",
+                source="10.0.0.5.54321",
+                destination="93.184.216.34.80",
+                leak_type="email_plaintext",
+                redacted_sample="alic****.fr",
+                description="Adresse e-mail observée dans un flux réseau non chiffré.",
+                severity=Severity.LOW,
+            )
+        ]
+    )
+    findings_low = build_network_findings(net_low)
+    assert len(findings_low) == 1
+    assert findings_low[0].id == "network-sensitive-data-leak"
+    assert findings_low[0].severity == Severity.LOW
+
+    net_high = NetworkAuditResult(
+        leak_alerts=[
+            SensitiveLeakAlert(
+                protocol="tcp/udp-plaintext",
+                source="10.0.0.5.54321",
+                destination="93.184.216.34.80",
+                leak_type="email_plaintext",
+                redacted_sample="alic****.fr",
+                description="Adresse e-mail observée dans un flux réseau non chiffré.",
+                severity=Severity.LOW,
+            ),
+            SensitiveLeakAlert(
+                protocol="tcp/udp-plaintext",
+                source="10.0.0.5.54322",
+                destination="93.184.216.34.80",
+                leak_type="cleartext_password",
+                redacted_sample="pass****123",
+                description="Mot de passe potentiel transmis en clair.",
+                severity=Severity.HIGH,
+            ),
+        ]
+    )
+    findings_high = build_network_findings(net_high)
+    assert findings_high[0].severity == Severity.HIGH

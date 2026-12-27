@@ -54,6 +54,7 @@ def test_recording_executor_tracks_statuses_phases_and_redacts_secrets():
         rec.run("bad_cmd")
         rec.run("empty_cmd")
         rec.run("curl -H Authorization:secret123 password=mytopsecret https://example.test")
+        assert rec.command_exists("missing_tool") is False
 
     rec.record_external_event(
         kind="api",
@@ -65,7 +66,7 @@ def test_recording_executor_tracks_statuses_phases_and_redacts_secrets():
         phase="packages",
     )
 
-    assert len(rec.entries) == 9
+    assert len(rec.entries) == 10
     assert rec.entries[0].phase == "os_detect"
     assert rec.entries[0].status == "ok"
     assert rec.entries[0].output_lines == 1
@@ -85,9 +86,14 @@ def test_recording_executor_tracks_statuses_phases_and_redacts_secrets():
     assert "secret123" not in redacted_cmd
     assert "[REDACTED]" in redacted_cmd
 
-    assert rec.entries[8].kind == "api"
-    assert rec.entries[8].phase == "packages"
-    assert rec.entries[8].output_lines == 3
+    # Missing optional binaries log cleanly as empty TEST entries rather than false errors
+    assert rec.entries[8].kind == "command_exists"
+    assert rec.entries[8].status == "empty"
+    assert rec.entries[8].note == "not installed"
+
+    assert rec.entries[9].kind == "api"
+    assert rec.entries[9].phase == "packages"
+    assert rec.entries[9].output_lines == 3
 
     assert "[REDACTED]" in sanitize_logged_command("export API_KEY=sk-live-abcdef123456")
 
@@ -266,6 +272,32 @@ def test_deep_hygiene_and_package_integrity_collectors():
     assert "hygiene-secret-file-perms" in hyg_ids
     assert "hygiene-dangerous-suid" in hyg_ids
     assert "hygiene-persistence-suspicious" in hyg_ids
+
+
+def test_dpkg_verify_targets_core_and_priority_packages_to_avoid_timeout():
+    recorded_cmds: list[str] = []
+
+    class CapturingFake(FakeExecutor):
+        def run(self, command: str, *, timeout: int = 30, use_sudo: bool = False) -> CommandResult:
+            recorded_cmds.append(command)
+            return super().run(command, timeout=timeout, use_sudo=use_sudo)
+
+    ex = CapturingFake(
+        commands={
+            "${Priority}": CommandResult("prio", 0, "coreutils\nlibc6:amd64\nbash\n", ""),
+            "dpkg-query -W": CommandResult("dpkg-query", 0, "coreutils\t9.4\nopenssl\t3.0.13\nfonts-noto\t1.0\n", ""),
+            "apt list --upgradable": CommandResult("apt", 0, "Listing...\n", ""),
+            "dpkg --verify": CommandResult("dpkg --verify", 0, "??5??????   /usr/bin/openssl\n", ""),
+        }
+    )
+    os_info = OSInfo(family=DistroFamily.UBUNTU, package_manager="apt")
+    findings, _vulns, _notes = collect_package_audit(ex, os_info, include_cve_lookup=False, deep_scan=True)
+    assert any(f.id == "deep-pkg-integrity-modified" for f in findings)
+    verify_cmd = next(c for c in recorded_cmds if c.startswith("dpkg --verify "))
+    assert "coreutils" in verify_cmd
+    assert "libc6:amd64" in verify_cmd
+    assert "openssl" in verify_cmd
+    assert "fonts-noto" not in verify_cmd
 
 
 def test_full_audit_deep_scan_persists_command_log_and_excludes_from_ai_payload():

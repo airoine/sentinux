@@ -1,5 +1,5 @@
 Name:           sentinux
-Version:        1.4.3
+Version:        1.4.4
 Release:        1%{?dist}
 Summary:        AI-assisted Linux security auditor & network leak analyzer (CLI + GTK4)
 
@@ -86,6 +86,14 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/sentinux.desktop
 %{_datadir}/icons/hicolor/scalable/apps/sentinux.svg
 
 %changelog
+* Sun Dec 27 2026 Sentinux Contributors - 1.4.4-1
+- Fix `tcpdump` IPv6 destination truncation, Linux `-i any` (SLL2) packet block splitting, encrypted port 443/853/TLS skipping, and binary `email_plaintext` false positives
+- Preserve true max severity of network leak alerts in `build_network_findings()` instead of inflating `LOW` alerts to `HIGH`
+- Recognize IPv4-mapped IPv6 loopback addresses (`::ffff:127.0.0.1`) as local rather than externally exposed
+- Include explicit `security_controls` (`firewall_status`, `mac_status`, `ssh_server_listening`) in AI report digests and exact `sysctl` parameter names in `kernel-sysctl-hardening` summaries
+- Resolve invoking `$SUDO_USER` home directory when running with `sudo` so workstation hygiene and `.ssh` checks audit both user and root homes with exact file paths, and skip `.env` templates and public CA/certificate `.pem` bundles in `hygiene-secret-file-perms`
+- Target `dpkg --verify` on `required`/`important` and security-critical packages to avoid 120s Deep Scan timeouts, classify non-root `dmidecode` cleanly as `denied`, eliminate false Command Log `error` entries, and ignore transient ephemeral UDP ports (>= 32768) in baseline diff regressions
+
 * Sun Dec 27 2026 Sentinux Contributors - 1.4.3-1
 - Add full `iptables` and `ip6tables` firewall auditing (`iptables -S`, `ip6tables -S`, systemd services `iptables`, `ip6tables`, `ferm`, `shorewall`, `netfilter-persistent`)
 - Distinguish real inbound `INPUT` filtering from Docker/NAT-only chains in both `iptables` and `nftables`
