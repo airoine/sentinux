@@ -33,15 +33,17 @@ class LocalExecutor(CommandExecutor):
         use_sudo: bool = False,
     ) -> CommandResult:
         elevate = (use_sudo or self._default_sudo) and os.geteuid() != 0
+        # Ensure /usr/sbin and /sbin are always in PATH (Debian non-root login shells strip them)
+        sbin_wrapped = f'PATH="$PATH:/usr/local/sbin:/usr/sbin:/sbin"; {command}'
         stdin_data: str | None = None
         if elevate:
             if self._sudo_password:
-                full_cmd = f"sudo -S -p '' bash -lc {shlex.quote(command)}"
+                full_cmd = f"sudo -S -p '' bash -lc {shlex.quote(sbin_wrapped)}"
                 stdin_data = f"{self._sudo_password}\n"
             else:
-                full_cmd = f"sudo -n bash -lc {shlex.quote(command)}"
+                full_cmd = f"sudo -n bash -lc {shlex.quote(sbin_wrapped)}"
         else:
-            full_cmd = command
+            full_cmd = sbin_wrapped
 
         try:
             completed = subprocess.run(

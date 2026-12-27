@@ -81,3 +81,43 @@ def test_fedora_hardening_detects_selinux_and_firewalld():
     fw = next(f for f in findings if f.id == "firewall-inactive")
     assert fw.remediation is not None
     assert any("firewalld" in cmd for cmd in fw.remediation.commands)
+
+
+def test_nftables_active_systemd_and_unverified_without_sudo():
+    from sentinux.collectors.hardening import check_firewall
+    from sentinux.executors.local import LocalExecutor
+
+    os_info = OSInfo(
+        distro_id="debian",
+        distro_name="Debian 12",
+        family=DistroFamily.DEBIAN,
+        package_manager="apt",
+        firewall_tool="nftables",
+        is_root=False,
+    )
+
+    # Case 1: nftables.service active -> detected as active even without root/sudo
+    ex_active = FakeExecutor(
+        commands={
+            "systemctl is-active nftables": CommandResult("systemctl", 0, "active\n", ""),
+        }
+    )
+    assert check_firewall(ex_active, os_info) == []
+
+    # Case 2: nftables rules loaded manually (service inactive), non-root denied -> INFO finding, NOT HIGH false alarm
+    ex_denied = FakeExecutor(
+        commands={
+            "systemctl is-active nftables": CommandResult("systemctl", 0, "inactive\n", ""),
+            "nft list ruleset": CommandResult("nft", 1, "", "Operation not permitted"),
+        }
+    )
+    findings = check_firewall(ex_denied, os_info)
+    assert len(findings) == 1
+    assert findings[0].id == "firewall-unverified-no-root"
+    assert findings[0].severity == Severity.INFO
+
+    # Case 3: LocalExecutor preserves /usr/sbin and /sbin in PATH
+    with LocalExecutor() as local_ex:
+        res = local_ex.run('echo "$PATH"')
+    assert res.ok
+    assert "/usr/sbin" in res.stdout and "/sbin" in res.stdout

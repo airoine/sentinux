@@ -63,10 +63,17 @@ def detect_os(executor: CommandExecutor) -> OSInfo:
     is_root = (lines[3] == "0") if len(lines) > 3 else False
 
     tools_res = executor.run(
+        "PATH=\"$PATH:/usr/local/sbin:/usr/sbin:/sbin\"; "
         "for cmd in apt-get dnf ufw firewall-cmd nft iptables aa-status getenforce sudo; do "
         "command -v $cmd >/dev/null 2>&1 && echo $cmd; done"
     )
     available = {ln.strip() for ln in tools_res.stdout.splitlines() if ln.strip()}
+
+    fw_svc_res = executor.run(
+        "for svc in ufw firewalld nftables netfilter-persistent; do "
+        "systemctl is-active --quiet $svc 2>/dev/null && echo $svc; done"
+    )
+    active_fw_svcs = {ln.strip() for ln in fw_svc_res.stdout.splitlines() if ln.strip()}
 
     if "apt-get" in available:
         pkg_mgr = "apt"
@@ -75,7 +82,15 @@ def detect_os(executor: CommandExecutor) -> OSInfo:
     else:
         pkg_mgr = "unknown"
 
-    if "ufw" in available:
+    if "ufw" in active_fw_svcs:
+        fw_tool = "ufw"
+    elif "firewalld" in active_fw_svcs:
+        fw_tool = "firewalld"
+    elif "nftables" in active_fw_svcs:
+        fw_tool = "nftables"
+    elif "netfilter-persistent" in active_fw_svcs:
+        fw_tool = "nftables" if "nft" in available else "iptables"
+    elif "ufw" in available:
         fw_tool = "ufw"
     elif "firewall-cmd" in available:
         fw_tool = "firewalld"

@@ -543,7 +543,8 @@ def _render_report_summary(
         f"pare-feu={report.os_info.firewall_tool} | MAC={report.os_info.mac_system}{hw_line}{cmd_line}\n"
         f"[bold]Score :[/bold] [{grade_color}]{report.security_score}/100 (Note {report.risk_grade})[/{grade_color}]   "
         f"[bold]Critique/Élevé :[/bold] {crit_high}   [bold]Connues :[/bold] {known_n}   "
-        f"[bold]CVE :[/bold] {cve_n}   [bold]ID Rapport :[/bold] {report.report_id}"
+        f"[bold]CVE :[/bold] {cve_n}   [bold]ID Rapport :[/bold] {report.report_id}\n"
+        f"[dim]{t('score_scale_legend')}[/dim]"
     )
     console.print(Panel(header, title="Bilan de Sécurité Sentinux", border_style="cyan"))
 

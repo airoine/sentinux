@@ -59,3 +59,19 @@ def test_detect_fedora():
     assert info.package_manager == "dnf"
     assert info.firewall_tool == "firewalld"
     assert info.mac_system == "selinux"
+
+
+def test_detect_prefers_active_nftables_service_without_root():
+    ex = FakeExecutor(
+        files={
+            "/etc/os-release": 'ID=debian\nPRETTY_NAME="Debian GNU/Linux 12 (bookworm)"\nVERSION_ID="12"\n',
+        },
+        commands={
+            "uname -r": CommandResult("uname", 0, "6.1.0-25-amd64\nx86_64\ndeb-pc\n1000\n", ""),
+            "for cmd in apt-get": CommandResult("tools", 0, "apt-get\nufw\nnft\nsudo\n", ""),
+            "for svc in ufw": CommandResult("fw-svc", 0, "nftables\n", ""),
+        },
+    )
+    info = detect_os(ex)
+    assert info.firewall_tool == "nftables"
+    assert info.is_root is False

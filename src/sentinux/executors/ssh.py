@@ -58,14 +58,16 @@ class SSHExecutor(CommandExecutor):
             self.connect()
 
         elevate = use_sudo or self._target.use_sudo
+        # Ensure /usr/sbin and /sbin are always in PATH (Debian non-root login shells strip them)
+        sbin_wrapped = f'PATH="$PATH:/usr/local/sbin:/usr/sbin:/sbin"; {command}'
         if elevate:
             sudo_pw = self._target.sudo_password or self._target.password
             if sudo_pw:
-                exec_cmd = f"sudo -S -p '' bash -lc {shlex.quote(command)}"
+                exec_cmd = f"sudo -S -p '' bash -lc {shlex.quote(sbin_wrapped)}"
             else:
-                exec_cmd = f"sudo -n bash -lc {shlex.quote(command)}"
+                exec_cmd = f"sudo -n bash -lc {shlex.quote(sbin_wrapped)}"
         else:
-            exec_cmd = f"bash -lc {shlex.quote(command)}"
+            exec_cmd = f"bash -lc {shlex.quote(sbin_wrapped)}"
 
         try:
             stdin, stdout, stderr = self._client.exec_command(exec_cmd, timeout=timeout)

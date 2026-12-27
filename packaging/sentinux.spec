@@ -1,5 +1,5 @@
 Name:           sentinux
-Version:        1.4.0
+Version:        1.4.1
 Release:        1%{?dist}
 Summary:        AI-assisted Linux security auditor & network leak analyzer (CLI + GTK4)
 
@@ -86,6 +86,11 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/sentinux.desktop
 %{_datadir}/icons/hicolor/scalable/apps/sentinux.svg
 
 %changelog
+* Sun Dec 27 2026 Sentinux Contributors - 1.4.1-1
+- Fix Debian non-root `/usr/sbin` & `/sbin` PATH stripping in `LocalExecutor` and `SSHExecutor` so tools like `nft`, `ufw`, `iptables`, `sysctl`, `aa-status`, and `sshd` are always detected without `sudo`
+- Improve `nftables` detection: prefer active firewall systemd services (`ufw`, `firewalld`, `nftables`, `netfilter-persistent`), verify `systemctl is-active nftables` without root, and emit an informational `firewall-unverified-no-root` note instead of a false HIGH alert when manual nftables rules require `sudo`
+- Display the A–F security score scale and severity penalty breakdown directly in the CLI summary, GTK 4 Dashboard, and Markdown exports (EN/FR/ES/DE)
+
 * Sat Dec 26 2026 Sentinux Contributors - 1.4.0-1
 - Add native top-bar system tray indicator (`sentinux-tray` / `sentinux tray`) using pure Gio/GLib D-Bus StatusNotifierItem (`org.kde.StatusNotifierItem` + `com.canonical.dbusmenu`) with zero GTK 3 or AppIndicator3 dependency
 - Automatically enable/disable the tray indicator (`sentinux-tray.service` + XDG autostart) with scheduled monitoring (`--tray` / `--no-tray` and GTK 4 Monitoring view toggle)

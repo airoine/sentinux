@@ -126,7 +126,7 @@ def export_report_markdown(report: AuditReport) -> str:
         f"- **Date** : {report.created_at}",
         f"- **Mode d'analyse** : **{mode_label}** (durée : `{dur_label}` · {len(report.command_log)} sonde(s)/commande(s) exécutée(s)){pkg_cov}",
         f"- **Système** : {report.os_info.distro_name} (noyau `{report.os_info.kernel}`, `{report.os_info.arch}`)",
-        f"- **Score de sécurité** : **{report.security_score}/100** (Note **{report.risk_grade}**)",
+        f"- **Score de sécurité** : **{report.security_score}/100** (Note **{report.risk_grade}**) — *Échelle : A (90–100), B (75–89), C (60–74), D (40–59), F (<40) ; pénalités : CRIT -25, HIGH -12, MED -6, LOW -2, CONNU 0*",
         f"- **Gestionnaire paquets / Pare-feu / MAC** : `{report.os_info.package_manager}` / `{report.os_info.firewall_tool}` / `{report.os_info.mac_system}`",
         "",
     ]

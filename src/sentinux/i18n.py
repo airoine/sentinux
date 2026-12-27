@@ -519,6 +519,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "mon_chk_tray": "Show top-bar system tray icon (latest score, next audit time & quick-launch shortcuts)",
         "mon_tray_active": "Tray icon active",
         "mon_tray_inactive": "Tray icon off",
+        "score_scale_legend": "Scale: A (90–100) · B (75–89) · C (60–74) · D (40–59) · F (<40)  |  Penalties: CRIT -25 · HIGH -12 · MED -6 · LOW -2 · KNOWN 0",
     },
     "fr": {
         "app_subtitle": "v{version} · Sécurité Linux",
@@ -900,6 +901,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "mon_chk_tray": "Afficher l'icône dans la barre supérieure (dernier rapport, prochain audit et raccourcis rapides)",
         "mon_tray_active": "Icône barre active",
         "mon_tray_inactive": "Icône barre inactive",
+        "score_scale_legend": "Échelle : A (90–100) · B (75–89) · C (60–74) · D (40–59) · F (<40)  |  Pénalités : CRIT -25 · HIGH -12 · MED -6 · LOW -2 · CONNU 0",
     },
     "es": {
         "app_subtitle": "v{version} · Seguridad Linux",
@@ -1281,6 +1283,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "mon_chk_tray": "Mostrar icono en la barra superior (último informe, próxima auditoría y accesos rápidos)",
         "mon_tray_active": "Icono de barra activo",
         "mon_tray_inactive": "Icono de barra inactivo",
+        "score_scale_legend": "Escala: A (90–100) · B (75–89) · C (60–74) · D (40–59) · F (<40)  |  Penalizaciones: CRIT -25 · HIGH -12 · MED -6 · LOW -2 · CONOCIDO 0",
     },
     "de": {
         "app_subtitle": "v{version} · Linux-Sicherheit",
@@ -1662,6 +1665,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "mon_chk_tray": "Symbol in der oberen Leiste anzeigen (letzter Bericht, nächstes Audit & Schnellaktionen)",
         "mon_tray_active": "Leistensymbol aktiv",
         "mon_tray_inactive": "Leistensymbol aus",
+        "score_scale_legend": "Skala: A (90–100) · B (75–89) · C (60–74) · D (40–59) · F (<40)  |  Abzüge: CRIT -25 · HIGH -12 · MED -6 · LOW -2 · BEKANNT 0",
     },
 }
 

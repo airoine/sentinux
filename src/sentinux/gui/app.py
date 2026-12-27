@@ -581,6 +581,7 @@ class SentinuxWindow(Gtk.ApplicationWindow):
 
         hero_info.append(self.dash_title)
         hero_info.append(self.dash_subtitle)
+        hero_info.append(make_label(t("score_scale_legend"), css_classes=["dim-text"]))
         hero_info.append(self.dash_os_pills)
         hero_info.append(hero_actions)
         hero.append(hero_info)

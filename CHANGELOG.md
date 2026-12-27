@@ -4,6 +4,18 @@ All notable changes to **Sentinux** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.4.1] - 2026-12-27
+
+### Fixed
+- **Debian non-root `PATH` & `nftables` firewall detection**:
+  - `LocalExecutor` and `SSHExecutor` now ensure `/usr/local/sbin:/usr/sbin:/sbin` is always included in `PATH` inside login shells (preventing Debian non-root `/etc/profile` from hiding `nft`, `ufw`, `iptables`, `sysctl`, `aa-status`, `sshd`, `tcpdump`, and `dmidecode`).
+  - `detect_os()` now prioritizes actively running firewall services (`ufw`, `firewalld`, `nftables`, `netfilter-persistent`) over inactive installed binaries.
+  - `check_firewall()` now checks `systemctl is-active nftables` / `netfilter-persistent` without requiring root; if `nftables` is installed with manual rules and `nft list ruleset` fails with permission denied without `sudo`, Sentinux reports an informational `firewall-unverified-no-root` item (0 penalty) instead of a false `HIGH` inactive-firewall alert.
+
+### Added
+- **Visible Security Score Scale & Penalty Legend**:
+  - Displays the A–F grade scale (`A 90–100 · B 75–89 · C 60–74 · D 40–59 · F <40`) and severity penalties (`CRIT -25 · HIGH -12 · MED -6 · LOW -2 · KNOWN 0`) directly below the score in the CLI summary, GTK 4 Dashboard, and Markdown reports (localized in EN/FR/ES/DE).
+
 ## [1.4.0] - 2026-12-26
 
 ### Added

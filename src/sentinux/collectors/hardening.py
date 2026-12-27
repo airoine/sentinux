@@ -290,9 +290,10 @@ def check_ssh_hardening(executor: CommandExecutor, os_info: OSInfo) -> list[Find
 
 
 def check_firewall(executor: CommandExecutor, os_info: OSInfo) -> list[Finding]:
-    """Check firewall status across Ubuntu/Debian (UFW/nftables) and Fedora (firewalld)."""
+    """Check firewall status across Ubuntu/Debian (UFW/nftables/iptables) and Fedora (firewalld/nftables)."""
     findings: list[Finding] = []
     fw_active = False
+    nft_permission_denied = False
     evidence_parts: list[str] = []
 
     if os_info.firewall_tool == "ufw":
@@ -309,13 +310,59 @@ def check_firewall(executor: CommandExecutor, os_info: OSInfo) -> list[Finding]:
             fw_active = True
 
     if not fw_active:
-        nft_res = executor.run("nft list ruleset 2>/dev/null | head -n 20")
-        if nft_res.ok and "chain " in nft_res.stdout:
+        nft_svc = executor.run(
+            "systemctl is-active nftables 2>/dev/null || systemctl is-active netfilter-persistent 2>/dev/null || true"
+        )
+        nft_svc_state = nft_svc.stdout.strip().splitlines()[0].strip() if nft_svc.stdout.strip() else ""
+        if nft_svc_state == "active":
             fw_active = True
-            evidence_parts.append("nftables: ruleset actif détecté")
+            evidence_parts.append("nftables: service systemd actif")
 
     if not fw_active:
-        if os_info.family == DistroFamily.FEDORA:
+        nft_res = executor.run("nft list ruleset 2>&1 | head -n 20")
+        nft_out = (nft_res.stdout or "") + "\n" + (nft_res.stderr or "")
+        if "chain " in nft_res.stdout:
+            fw_active = True
+            evidence_parts.append("nftables: ruleset actif détecté")
+        elif any(
+            m in nft_out.lower()
+            for m in ("operation not permitted", "permission denied", "opération non permise", "permission non accordée")
+        ):
+            nft_permission_denied = True
+            evidence_parts.append("nftables: lecture du ruleset refusée sans privilèges root/sudo")
+
+    if not fw_active and nft_permission_denied and os_info.firewall_tool in ("nftables", "iptables") and not os_info.is_root:
+        findings.append(
+            Finding(
+                id="firewall-unverified-no-root",
+                category="firewall",
+                severity=Severity.INFO,
+                title=f"Pare-feu {os_info.firewall_tool} détecté mais règles non vérifiables sans sudo",
+                summary=(
+                    f"L'outil {os_info.firewall_tool} est installé, mais le service systemd n'est pas actif "
+                    "et `nft list ruleset` nécessite les droits root/sudo pour lire les règles noyau."
+                ),
+                evidence="; ".join(evidence_parts),
+                explanation=(
+                    "Sous Linux, l'inspection en direct des tables noyau netfilter (`nft list ruleset`) "
+                    "nécessite la capacité CAP_NET_ADMIN (root/sudo). Sans élévation, Sentinux ne peut "
+                    "pas confirmer si des règles manuelles sont chargées en mémoire."
+                ),
+                recommendation="Relancez l'audit avec `--sudo` (ou cochez « Utiliser sudo » dans l'interface) pour vérifier le ruleset actif.",
+            )
+        )
+        return findings
+
+    if not fw_active:
+        if os_info.firewall_tool == "nftables":
+            commands = [
+                "systemctl enable --now nftables",
+                "nft list ruleset",
+            ]
+            fw_name = "nftables"
+            files_aff = ["/etc/nftables.conf"]
+            rollback = "systemctl stop nftables"
+        elif os_info.family == DistroFamily.FEDORA:
             commands = [
                 "dnf install -y firewalld",
                 "systemctl enable --now firewalld",
@@ -323,6 +370,8 @@ def check_firewall(executor: CommandExecutor, os_info: OSInfo) -> list[Finding]:
                 "firewall-cmd --reload",
             ]
             fw_name = "firewalld"
+            files_aff = ["/etc/firewalld/firewalld.conf"]
+            rollback = "systemctl stop firewalld"
         else:
             commands = [
                 "apt-get update && apt-get install -y ufw",
@@ -332,6 +381,8 @@ def check_firewall(executor: CommandExecutor, os_info: OSInfo) -> list[Finding]:
                 "ufw --force enable",
             ]
             fw_name = "UFW"
+            files_aff = ["/etc/ufw/ufw.conf"]
+            rollback = "ufw disable"
 
         findings.append(
             Finding(
@@ -351,14 +402,14 @@ def check_firewall(executor: CommandExecutor, os_info: OSInfo) -> list[Finding]:
                     title=f"Activer le pare-feu {fw_name} (SSH autorisé)",
                     description=f"Configure et active {fw_name} en bloquant le trafic entrant par défaut tout en conservant l'accès SSH.",
                     commands=commands,
-                    files_affected=["/etc/ufw/ufw.conf"] if fw_name == "UFW" else ["/etc/firewalld/firewalld.conf"],
+                    files_affected=files_aff,
                     risk_level=RiskLevel.CRITICAL,
                     requires_root=True,
                     crash_warning=(
                         "ATTENTION : L'activation du pare-feu peut couper des services réseau "
                         "(HTTP, bases de données, VPN, SSH sur port personnalisé). Vérifiez vos ports avant !"
                     ),
-                    rollback_hint="ufw disable" if fw_name == "UFW" else "systemctl stop firewalld",
+                    rollback_hint=rollback,
                     dead_man_switch=True,
                 ),
             )
