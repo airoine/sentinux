@@ -219,7 +219,8 @@ def _run_systemctl_user(*args: str) -> tuple[bool, str]:
         proc = subprocess.run(
             ["systemctl", "--user", *args],
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=10,
         )
         out = (proc.stdout or proc.stderr or "").strip()
@@ -365,7 +366,8 @@ def send_desktop_notification(
                 ],
                 env=env,
                 capture_output=True,
-                text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=6,
             )
             if proc.returncode == 0:
@@ -398,7 +400,8 @@ def send_desktop_notification(
                 ],
                 env=env,
                 capture_output=True,
-                text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=6,
             )
             if proc.returncode == 0:

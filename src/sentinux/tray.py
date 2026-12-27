@@ -220,7 +220,8 @@ def _dbus_name_has_owner(bus_name: str) -> bool:
             ],
             env=_desktop_env(),
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=3,
         )
         return proc.returncode == 0 and "true" in proc.stdout.lower()

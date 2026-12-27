@@ -149,3 +149,17 @@ def test_hygiene_collector_detects_ssh_secrets_ld_preload_and_suid():
     assert "hygiene-persistence-suspicious" in ids
     assert "hygiene-deleted-running-binary" in ids
     assert "hygiene-dangerous-suid" in ids
+
+
+def test_local_executor_handles_non_utf8_zsh_meta_bytes():
+    """Regression test for GitHub issue #1: byte 0x83 (Zsh Meta / non-UTF-8) must not raise UnicodeDecodeError."""
+    from sentinux.executors.local import LocalExecutor
+
+    with LocalExecutor() as ex:
+        res = ex.run(r"printf 'zsh-history\x83line\xfeok\n'")
+    assert res.ok
+    assert "zsh-history" in res.stdout
+    assert "ok" in res.stdout
+    assert "\ufffd" in res.stdout
+    # Passing decoded output with replacement chars into shell history scanner must also succeed cleanly
+    assert scan_shell_history_text(res.stdout) == {}

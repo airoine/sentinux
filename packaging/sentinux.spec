@@ -1,5 +1,5 @@
 Name:           sentinux
-Version:        1.4.1
+Version:        1.4.2
 Release:        1%{?dist}
 Summary:        AI-assisted Linux security auditor & network leak analyzer (CLI + GTK4)
 
@@ -86,6 +86,9 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/sentinux.desktop
 %{_datadir}/icons/hicolor/scalable/apps/sentinux.svg
 
 %changelog
+* Sun Dec 27 2026 Sentinux Contributors - 1.4.2-1
+- Fix `UnicodeDecodeError` (`invalid start byte` such as Zsh `0x83` Meta bytes in `~/.zsh_history` or non-UTF-8/binary command outputs) by using `encoding="utf-8", errors="replace"` in `LocalExecutor.run()`, `scheduler.py`, and `tray.py` (Fixes #1)
+
 * Sun Dec 27 2026 Sentinux Contributors - 1.4.1-1
 - Fix Debian non-root `/usr/sbin` & `/sbin` PATH stripping in `LocalExecutor` and `SSHExecutor` so tools like `nft`, `ufw`, `iptables`, `sysctl`, `aa-status`, and `sshd` are always detected without `sudo`
 - Improve `nftables` detection: prefer active firewall systemd services (`ufw`, `firewalld`, `nftables`, `netfilter-persistent`), verify `systemctl is-active nftables` without root, and emit an informational `firewall-unverified-no-root` note instead of a false HIGH alert when manual nftables rules require `sudo`

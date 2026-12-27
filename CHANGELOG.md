@@ -4,6 +4,13 @@ All notable changes to **Sentinux** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.4.2] - 2026-12-27
+
+### Fixed
+- **Non-UTF-8 / binary subprocess output decoding (Fixes #1)**:
+  - Replaced strict `text=True` decoding with `encoding="utf-8", errors="replace"` in `LocalExecutor.run()`, `scheduler.py`, and `tray.py`.
+  - Prevents `UnicodeDecodeError` (`'utf-8' codec can't decode byte 0x83: invalid start byte`) when local audit probes encounter Zsh metafied bytes (`0x83`) in `~/.zsh_history`, Latin-1 characters in shell history or cron files, or raw binary bytes in `tcpdump` captures.
+
 ## [1.4.1] - 2026-12-27
 
 ### Fixed
