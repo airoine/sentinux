@@ -4,6 +4,27 @@ All notable changes to **Sentinux** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.5.1] - 2027-01-01
+
+### Fixed
+- **Actionable vs. unfixed OSV/CVE accuracy (`collectors/packages.py`, `models.py`, `diff_engine.py`)**:
+  - Mapped OS releases to release-scoped OSV.dev ecosystems (`Ubuntu:24.04:LTS`, `Ubuntu:22.04:LTS`, `Debian:12`, `Debian:13`, `Rocky Linux`, `AlmaLinux`, `Red Hat`) to avoid cross-release noise and Ubuntu Pro ESM-only bleed-through on standard installs (and cleanly skip unsupported Fedora OSV batch calls where `dnf check-update --security` is authoritative).
+  - Enriched matched OSV advisories via concurrent `GET /v1/vulns/{id}` lookups to retrieve real distro-native severity (Ubuntu priority, Debian security tracker urgency, CVSS v3 base score, and related CVE inheritance for USN notices), concise summaries, and published `fixed_version` ranges.
+  - Separated **fixable CVEs** (`pkg-cve-matches`, with `fixed_version` published or package listed in `apt`/`dnf` upgrades) from **unfixed / upstream-tracked CVEs** (`pkg-cve-unfixed`, reported cleanly as `INFO` — or `LOW` if severe — with **no** ineffective `apt-get install --only-upgrade` script when packages are already at the latest official repository version).
+  - Filtered `dpkg-query` by `${db:Status-Status} == installed` so removed packages lingering in `config-files` (`rc`) state are no longer falsely audited for CVEs.
+  - Excluded unfixed informational tracker entries from triggering false regression alerts in `diff_engine.py`.
+- **Clean generated Bash scripts without dead backup code & `-?` help support (`script_generator.py`)**:
+  - Only emit `BACKUP_DIR` and `backup_file()` (and `/var/backups` status messages) when at least one ready remediation item modifies files (`files_affected` non-empty); package-only or command-only scripts no longer include unused `backup_file()` code or promise empty `/var/backups` directories.
+  - Added accurate backup counting (`BACKUPS_DONE`) when file backups are included.
+  - Accepted `-?` (properly escaped as `-\?` in Bash `case`) as a classic alias for `-h` / `--help` (`exit 0`), while preserving strict rejection (`exit 2`) of unknown options such as `-z` or `--dryrun`.
+  - Thanks to **Frédéric L.** for the detailed script and OSV/CVE testing feedback.
+- **Zero false `error` in Command Log for passphrase-protected SSH keys (`collectors/hygiene.py`)**:
+  - Wrapped `ssh-keygen -y -P ''` in an explicit `if ... then echo unencrypted; else echo encrypted; fi` probe so encrypted SSH keys log cleanly as `ok` instead of `error`.
+
+### Improved
+- **CVE fix-status visibility in CLI & GTK 4 GUI (`cli.py`, `gui/app.py`, `i18n.py`)**:
+  - Added fix-version / no-distro-fix status indicators to the CLI CVE table, CLI summary banner, and GTK 4 CVEs page (localized in EN/FR/ES/DE), and updated the CVEs navigation badge alert state to highlight actionable CVEs.
+
 ## [1.5.0] - 2026-12-27
 
 ### Changed

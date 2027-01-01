@@ -208,10 +208,12 @@ def _check_ssh_private_keys(
                 has_keygen = executor.command_exists("ssh-keygen")
             if has_keygen:
                 chk = executor.run(
-                    f"ssh-keygen -y -P '' -f {shlex.quote(path)} >/dev/null 2>&1",
+                    f"if ssh-keygen -y -P '' -f {shlex.quote(path)} >/dev/null 2>&1; "
+                    "then echo unencrypted; else echo encrypted; fi",
                     timeout=5,
                 )
-                if chk.ok:
+                out_chk = chk.stdout.strip().lower()
+                if chk.ok and out_chk != "encrypted" and (out_chk == "unencrypted" or out_chk.startswith("ssh-")):
                     no_passphrase_keys.append(path)
 
                 fp = executor.run(f"ssh-keygen -l -f {shlex.quote(path)} 2>/dev/null || true", timeout=5)

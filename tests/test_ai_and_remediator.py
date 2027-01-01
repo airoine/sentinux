@@ -153,15 +153,21 @@ def test_script_generator_is_readonly_produces_valid_bash_dry_run_by_default(tmp
         assert "[DRY-RUN]" in dry.stdout
         assert target_file.read_text(encoding="utf-8") == "insecure\n"
 
-    # 5. --help shows usage including --apply and --exec and exits 0
-    help_run = subprocess.run(["bash", str(out_script), "--help"], capture_output=True, encoding="utf-8", errors="replace")
-    assert help_run.returncode == 0, help_run.stderr
-    assert "--apply" in help_run.stdout
-    assert "--exec" in help_run.stdout
-    assert target_file.read_text(encoding="utf-8") == "insecure\n"
+    # 5. --help, -h, and -? show usage including --apply and --exec and exit 0
+    for help_flag in ("--help", "-h", "-?"):
+        help_run = subprocess.run(
+            ["bash", str(out_script), help_flag],
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        assert help_run.returncode == 0, help_run.stderr
+        assert "--apply" in help_run.stdout
+        assert "--exec" in help_run.stdout
+        assert target_file.read_text(encoding="utf-8") == "insecure\n"
 
-    # 6. Unknown / typo flags (e.g. --dryrun) and conflicting flags MUST be rejected without altering target_file
-    for bad_args in (["--dryrun"], ["--unknown"], ["--apply", "--dry-run"], ["--exec", "-n"]):
+    # 6. Unknown / typo flags (e.g. -z, --dryrun) and conflicting flags MUST be rejected without altering target_file
+    for bad_args in (["-z"], ["--dryrun"], ["--unknown"], ["--apply", "--dry-run"], ["--exec", "-n"]):
         bad = subprocess.run(["bash", str(out_script), *bad_args], capture_output=True, encoding="utf-8", errors="replace")
         assert bad.returncode == 2
         assert target_file.read_text(encoding="utf-8") == "insecure\n"
@@ -202,6 +208,68 @@ def test_script_generator_uses_ai_and_blocks_dangerous_commands(tmp_path):
     assert rec.items[0].source == "ai"
     assert rec.items[0].status == "ready"
     assert "chmod 600 /etc/demo.conf" in rec.script_content
+    assert "backup_file" in rec.script_content
+
+
+def test_script_generator_omits_backup_helper_when_no_files_affected(tmp_path):
+    report = AuditReport(
+        report_id="rep-pkg01",
+        os_info=OSInfo(
+            distro_id="ubuntu",
+            distro_name="Ubuntu 24.04.5 LTS",
+            version="24.04",
+            family=DistroFamily.UBUNTU,
+            package_manager="apt",
+        ),
+        risk_acknowledged=True,
+        findings=[
+            Finding(
+                id="pkg-cve-matches",
+                category="packages",
+                severity=Severity.HIGH,
+                title="1 vulnérabilité CVE corrigible détectée sur 1 paquet",
+                summary="Correctifs publiés pour : curl",
+                remediation=RemediationAction(
+                    id="fix-vulnerable-packages",
+                    title="Mettre à jour les paquets affectés par des CVE corrigibles",
+                    description="Met à jour curl.",
+                    commands=["apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install --only-upgrade -y curl"],
+                    files_affected=[],
+                    risk_level=RiskLevel.HIGH,
+                    requires_root=True,
+                ),
+            )
+        ],
+    )
+    out_script = tmp_path / "pkg_fix.sh"
+    rec = generate_remediation_script(
+        report,
+        ["pkg-cve-matches"],
+        ai_config=AIConfig(provider=AIProviderType.NONE),
+        use_ai=False,
+        output_path=out_script,
+    )
+
+    # Zero dead backup_file() code or misleading /var/backups directory path when files_affected is empty
+    assert "backup_file" not in rec.script_content
+    assert "BACKUP_DIR=" not in rec.script_content
+    assert "Aucune sauvegarde /var/backups nécessaire" in rec.script_content
+    assert "(avec sauvegardes)" not in rec.script_content
+
+    syntax = subprocess.run(["bash", "-n", str(out_script)], capture_output=True, encoding="utf-8", errors="replace")
+    assert syntax.returncode == 0, syntax.stderr
+
+    # Default dry-run works without root and -? / -z behave strictly as expected
+    dry = subprocess.run(["bash", str(out_script)], capture_output=True, encoding="utf-8", errors="replace")
+    assert dry.returncode == 0, dry.stderr
+    assert "[DRY-RUN]" in dry.stdout
+
+    help_q = subprocess.run(["bash", str(out_script), "-?"], capture_output=True, encoding="utf-8", errors="replace")
+    assert help_q.returncode == 0, help_q.stderr
+    assert "--apply" in help_q.stdout
+
+    bad_z = subprocess.run(["bash", str(out_script), "-z"], capture_output=True, encoding="utf-8", errors="replace")
+    assert bad_z.returncode == 2
 
 
 def test_list_available_models_openai_gemini_anthropic():

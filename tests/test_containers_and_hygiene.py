@@ -234,3 +234,23 @@ def test_hygiene_skips_env_templates_and_public_ca_pem_bundles():
     assert ".env.local.template" not in secret_f.evidence
     assert "ca-bundle.pem" not in secret_f.evidence
     assert "public-bundle.pem" not in secret_f.evidence
+
+
+def test_encrypted_ssh_key_does_not_log_command_error_or_flag_unencrypted():
+    from sentinux.executors.base import RecordingExecutor
+
+    raw = FakeExecutor(
+        commands={
+            "find \"$HOME/.ssh\"": CommandResult("find", 0, "600 /home/alice/.ssh/id_ed25519\n", ""),
+            "head -n 3 /home/alice/.ssh/id_ed25519": CommandResult("head", 0, "-----BEGIN OPENSSH PRIVATE KEY-----\n", ""),
+            "command -v ssh-keygen": CommandResult("which", 0, "/usr/bin/ssh-keygen\n", ""),
+            "ssh-keygen -y -P ''": CommandResult("ssh-keygen", 0, "encrypted\n", ""),
+            "ssh-keygen -l -f": CommandResult("ssh-keygen", 0, "256 SHA256:xyz alice@host (ED25519)\n", ""),
+        }
+    )
+    rec = RecordingExecutor(raw)
+    findings = collect_hygiene_and_persistence_findings(rec, OSInfo(family=DistroFamily.UBUNTU))
+    assert not any(f.id == "hygiene-ssh-keys-no-passphrase" for f in findings)
+    keygen_entries = [e for e in rec.entries if "ssh-keygen -y -P ''" in e.command]
+    assert len(keygen_entries) == 1
+    assert keygen_entries[0].status == "ok"

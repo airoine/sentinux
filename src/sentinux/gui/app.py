@@ -1915,7 +1915,8 @@ class SentinuxWindow(Gtk.ApplicationWindow):
         leaks_n = len(report.network.leak_alerts) if report.network else 0
         self._set_nav_badge("findings", active_problems, alert=any(f.severity in (Severity.CRITICAL, Severity.HIGH) for f in report.findings))
         self._set_nav_badge("network", leaks_n, alert=leaks_n > 0)
-        self._set_nav_badge("cves", len(report.vulnerabilities), alert=len(report.vulnerabilities) > 0)
+        has_fixable_cves = any(v.fix_available is not False for v in report.vulnerabilities)
+        self._set_nav_badge("cves", len(report.vulnerabilities), alert=has_fixable_cves)
         denied_cmds = sum(1 for e in report.command_log if e.status == "denied")
         self._set_nav_badge("log", len(report.command_log), alert=denied_cmds > 0, ok=(len(report.command_log) > 0 and denied_cmds == 0))
         if report.diff:
@@ -2283,6 +2284,12 @@ class SentinuxWindow(Gtk.ApplicationWindow):
             col.append(make_label(f"{v.package_name} ({v.installed_version}) — {v.cve_id}", css_classes=["card-title"], selectable=True))
             col.append(make_label(v.summary, css_classes=["dim-text"]))
             row.append(col)
+            if v.fixed_version:
+                row.append(make_pill(t("cve_fix_version", ver=v.fixed_version), "known"))
+            elif v.fix_available is True:
+                row.append(make_pill(t("cve_fix_available"), "medium"))
+            elif v.fix_available is False:
+                row.append(make_pill(t("cve_no_fix_yet"), "info"))
             self.cves_content_box.append(row)
 
     # ── Command Audit Log View ─────────────────────────────────────────────

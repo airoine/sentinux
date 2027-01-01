@@ -104,6 +104,15 @@ def _render_bash_script(
 ) -> str:
     """Render a well-commented, auditable Bash script (dry-run by default; --apply / --exec to execute)."""
     now = datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
+    has_backups = any(
+        item.status == "ready" and bool(item.commands) and bool(item.files_affected)
+        for item in items
+    )
+    apply_option_desc = (
+        "  --apply, --exec   Appliquer réellement les commandes (avec sauvegardes)"
+        if has_backups
+        else "  --apply, --exec   Appliquer réellement les commandes"
+    )
     lines: list[str] = [
         "#!/usr/bin/env bash",
         "# ==============================================================================",
@@ -135,9 +144,9 @@ def _render_bash_script(
         '  sudo bash "$0" --apply  Appliquer réellement les corrections (nécessite root)',
         "",
         "Options :",
-        "  --apply, --exec   Appliquer réellement les commandes (avec sauvegardes)",
+        apply_option_desc,
         "  --dry-run, -n     Forcer la simulation sans modification (comportement par défaut)",
-        "  -h, --help        Afficher cette aide",
+        "  -h, --help, -?    Afficher cette aide",
         "EOF",
         "}",
         "",
@@ -151,7 +160,7 @@ def _render_bash_script(
         "    --dry-run|-n)",
         "      DRY_RUN_EXPLICIT=1",
         "      ;;",
-        "    -h|--help)",
+        r"    -h|--help|-\?)",
         "      usage",
         "      exit 0",
         "      ;;",
@@ -181,41 +190,58 @@ def _render_bash_script(
         "  exit 1",
         "fi",
         "",
-        'BACKUP_DIR="/var/backups/sentinux-$(date +%Y%m%d-%H%M%S)"',
-        "",
-        "backup_file() {",
-        '  local target="$1"',
-        '  if [[ -e "$target" ]]; then',
-        '    if [[ "$DRY_RUN" -eq 1 ]]; then',
-        '      echo "[DRY-RUN] Sauvegarderait : $target -> $BACKUP_DIR$target"',
-        "    else",
-        '      mkdir -p "$BACKUP_DIR$(dirname "$target")"',
-        '      cp -a "$target" "$BACKUP_DIR$target"',
-        '      echo "[BACKUP] $target -> $BACKUP_DIR$target"',
-        "    fi",
-        "  fi",
-        "}",
-        "",
-        "run_cmd() {",
-        '  local cmd="$1"',
-        '  if [[ "$DRY_RUN" -eq 1 ]]; then',
-        '    echo "[DRY-RUN] $ $cmd"',
-        "  else",
-        '    echo "[EXEC] $ $cmd"',
-        '    bash -c "$cmd"',
-        "  fi",
-        "}",
-        "",
-        'echo "=================================================================="',
-        'if [[ "$DRY_RUN" -eq 1 ]]; then',
-        '  echo "Sentinux — Simulation du script de correction (DRY-RUN par défaut)"',
-        "else",
-        '  echo "Sentinux — Exécution du script de correction (mode APPLY)"',
-        '  echo "Sauvegardes éventuelles dans : $BACKUP_DIR"',
-        "fi",
-        'echo "=================================================================="',
-        "",
     ]
+
+    if has_backups:
+        lines.extend(
+            [
+                'BACKUP_DIR="/var/backups/sentinux-$(date +%Y%m%d-%H%M%S)"',
+                "BACKUPS_DONE=0",
+                "",
+                "backup_file() {",
+                '  local target="$1"',
+                '  if [[ -e "$target" ]]; then',
+                '    if [[ "$DRY_RUN" -eq 1 ]]; then',
+                '      echo "[DRY-RUN] Sauvegarderait : $target -> $BACKUP_DIR$target"',
+                "    else",
+                '      mkdir -p "$BACKUP_DIR$(dirname "$target")"',
+                '      cp -a "$target" "$BACKUP_DIR$target"',
+                "      BACKUPS_DONE=$((BACKUPS_DONE + 1))",
+                '      echo "[BACKUP] $target -> $BACKUP_DIR$target"',
+                "    fi",
+                "  fi",
+                "}",
+                "",
+            ]
+        )
+
+    lines.extend(
+        [
+            "run_cmd() {",
+            '  local cmd="$1"',
+            '  if [[ "$DRY_RUN" -eq 1 ]]; then',
+            '    echo "[DRY-RUN] $ $cmd"',
+            "  else",
+            '    echo "[EXEC] $ $cmd"',
+            '    bash -c "$cmd"',
+            "  fi",
+            "}",
+            "",
+            'echo "=================================================================="',
+            'if [[ "$DRY_RUN" -eq 1 ]]; then',
+            '  echo "Sentinux — Simulation du script de correction (DRY-RUN par défaut)"',
+            "else",
+            '  echo "Sentinux — Exécution du script de correction (mode APPLY)"',
+            (
+                '  echo "Sauvegardes des fichiers modifiés dans : $BACKUP_DIR"'
+                if has_backups
+                else '  echo "Aucune sauvegarde /var/backups nécessaire (aucun fichier de configuration modifié directement)."'
+            ),
+            "fi",
+            'echo "=================================================================="',
+            "",
+        ]
+    )
 
     for idx, item in enumerate(items, 1):
         lines.append("# ------------------------------------------------------------------------------")
@@ -261,7 +287,17 @@ def _render_bash_script(
             '  echo "[DRY-RUN] Fin de la simulation. Aucune modification effectuée."',
             '  echo "[DRY-RUN] Pour appliquer réellement : sudo bash $0 --apply  (alias : --exec)"',
             "else",
-            '  echo "Script terminé. Sauvegardes éventuelles conservées dans : $BACKUP_DIR"',
+            *(
+                [
+                    '  if [[ "$BACKUPS_DONE" -gt 0 ]]; then',
+                    '    echo "Script terminé. $BACKUPS_DONE sauvegarde(s) conservée(s) dans : $BACKUP_DIR"',
+                    "  else",
+                    '    echo "Script terminé. Aucun fichier cible préexistant à sauvegarder dans $BACKUP_DIR."',
+                    "  fi",
+                ]
+                if has_backups
+                else ['  echo "Script terminé."']
+            ),
             "fi",
             'echo "=================================================================="',
             "",

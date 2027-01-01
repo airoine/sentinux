@@ -338,14 +338,24 @@ def _render_cves_table(report: AuditReport) -> None:
     ct.add_column("Sévérité", width=10)
     ct.add_column("Paquet")
     ct.add_column("Version")
+    ct.add_column("Correctif")
     ct.add_column("CVE", no_wrap=True)
     ct.add_column("Résumé")
     for v in report.vulnerabilities:
         style = SEV_STYLE.get(v.severity, "white")
+        if v.fixed_version:
+            fix_lbl = f"[green]→ {v.fixed_version}[/green]"
+        elif v.fix_available is True:
+            fix_lbl = "[yellow]MAJ disponible[/yellow]"
+        elif v.fix_available is False:
+            fix_lbl = "[dim]Aucun (suivi distro)[/dim]"
+        else:
+            fix_lbl = "[dim]—[/dim]"
         ct.add_row(
             f"[{style}]{v.severity.value.upper()}[/{style}]",
             v.package_name,
             v.installed_version,
+            fix_lbl,
             v.cve_id,
             v.summary,
         )
@@ -527,6 +537,13 @@ def _render_report_summary(
     crit_high = sum(1 for f in report.findings if f.severity in (Severity.CRITICAL, Severity.HIGH))
     known_n = sum(1 for f in report.findings if f.is_known)
     cve_n = len(report.vulnerabilities)
+    cve_fixable = sum(1 for v in report.vulnerabilities if v.fix_available is not False)
+    cve_unfixed = sum(1 for v in report.vulnerabilities if v.fix_available is False)
+    cve_txt = (
+        f"{cve_n} ({cve_fixable} corrigible(s), {cve_unfixed} sans correctif)"
+        if cve_unfixed > 0
+        else str(cve_n)
+    )
     mode_txt = "[bold magenta]Approfondi (Deep Scan)[/bold magenta]" if report.deep_scan else "Standard"
     dur_txt = f"{report.scan_duration_seconds:.1f}s" if report.scan_duration_seconds else "n/a"
     cmd_n = len(report.command_log)
@@ -549,7 +566,7 @@ def _render_report_summary(
         f"pare-feu={report.os_info.firewall_tool} | MAC={report.os_info.mac_system}{hw_line}{cmd_line}\n"
         f"[bold]Score :[/bold] [{grade_color}]{report.security_score}/100 (Note {report.risk_grade})[/{grade_color}]   "
         f"[bold]Critique/Élevé :[/bold] {crit_high}   [bold]Connues :[/bold] {known_n}   "
-        f"[bold]CVE :[/bold] {cve_n}   [bold]ID Rapport :[/bold] {report.report_id}\n"
+        f"[bold]CVE :[/bold] {cve_txt}   [bold]ID Rapport :[/bold] {report.report_id}\n"
         f"[dim]{t('score_scale_legend')}[/dim]"
     )
     console.print(Panel(header, title="Bilan de Sécurité Sentinux", border_style="cyan"))

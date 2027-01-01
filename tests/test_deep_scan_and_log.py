@@ -13,9 +13,12 @@ from sentinux.collectors.hardening import (
 )
 from sentinux.collectors.hygiene import collect_hygiene_and_persistence_findings
 from sentinux.collectors.packages import (
+    _score_cvss3_vector,
     collect_package_audit,
+    parse_installed_packages,
     parse_package_integrity_output,
     query_osv_vulnerabilities,
+    resolve_osv_ecosystem,
 )
 from sentinux.executors.base import CommandResult, RecordingExecutor, sanitize_logged_command
 from sentinux.models import (
@@ -355,3 +358,220 @@ def test_full_audit_deep_scan_persists_command_log_and_excludes_from_ai_payload(
     parsed_ai = json.loads(ai_preview.scrubbed_text)
     assert "command_log" not in parsed_ai
     assert "dpkg-query" not in ai_preview.scrubbed_text
+
+
+def test_resolve_osv_ecosystem_and_dpkg_installed_only_parsing():
+    assert (
+        resolve_osv_ecosystem(
+            DistroFamily.UBUNTU,
+            OSInfo(distro_id="ubuntu", distro_name="Ubuntu 24.04.5 LTS", version="24.04", family=DistroFamily.UBUNTU),
+        )
+        == "Ubuntu:24.04:LTS"
+    )
+    assert (
+        resolve_osv_ecosystem(
+            DistroFamily.UBUNTU,
+            OSInfo(distro_id="ubuntu", distro_name="Ubuntu 24.10", version="24.10", family=DistroFamily.UBUNTU),
+        )
+        == "Ubuntu:24.10"
+    )
+    assert (
+        resolve_osv_ecosystem(
+            DistroFamily.UBUNTU,
+            OSInfo(distro_id="linuxmint", distro_name="Linux Mint 22", version="22", family=DistroFamily.UBUNTU),
+        )
+        == "Ubuntu"
+    )
+    assert (
+        resolve_osv_ecosystem(
+            DistroFamily.DEBIAN,
+            OSInfo(distro_id="debian", distro_name="Debian GNU/Linux 13 (trixie)", version="13", family=DistroFamily.DEBIAN),
+        )
+        == "Debian:13"
+    )
+    assert (
+        resolve_osv_ecosystem(
+            DistroFamily.FEDORA,
+            OSInfo(distro_id="fedora", distro_name="Fedora Linux 41", version="41", family=DistroFamily.FEDORA),
+        )
+        is None
+    )
+    assert (
+        resolve_osv_ecosystem(
+            DistroFamily.FEDORA,
+            OSInfo(distro_id="rocky", distro_name="Rocky Linux 9", version="9", family=DistroFamily.FEDORA),
+        )
+        == "Rocky Linux"
+    )
+
+    # 3-column dpkg status format must skip removed `config-files` (`rc`) packages
+    dpkg_out = (
+        "installed\tcurl\t8.5.0-2ubuntu10.17\n"
+        "config-files\tsamba\t2:4.19.5+dfsg-4ubuntu9\n"
+        "installed\topenssl\t3.0.13-0ubuntu3.18\n"
+        "deinstall\toldpkg\t1.0-1\n"
+    )
+    parsed = parse_installed_packages(dpkg_out)
+    assert parsed == {"curl": "8.5.0-2ubuntu10.17", "openssl": "3.0.13-0ubuntu3.18"}
+    assert "samba" not in parsed
+
+    # Backwards-compatible 2-column format (RPM / legacy tests) still works
+    assert parse_installed_packages("openssl\t3.2.2-1.fc41\n") == {"openssl": "3.2.2-1.fc41"}
+
+    # CVSS v3 vector scoring
+    assert (_score_cvss3_vector("CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H") or 0) >= 9.0
+    assert 7.0 <= (_score_cvss3_vector("CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H") or 0) < 9.0
+    assert (_score_cvss3_vector("CVSS:3.1/AV:L/AC:H/PR:N/UI:N/S:U/C:N/I:L/A:N") or 10) < 4.0
+
+
+def test_osv_enrichment_separates_fixable_and_unfixed_cves(monkeypatch):
+    seen_ecosystems: list[str] = []
+
+    detail_payloads: dict[str, dict] = {
+        "UBUNTU-CVE-2026-8286": {
+            "id": "UBUNTU-CVE-2026-8286",
+            "details": "Curl heap vulnerability fixed in Ubuntu 24.04.",
+            "severity": [{"type": "Ubuntu", "score": "high"}],
+            "affected": [
+                {
+                    "package": {"name": "curl", "ecosystem": "Ubuntu:24.04:LTS"},
+                    "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "8.5.0-2ubuntu10.18"}]}],
+                }
+            ],
+        },
+        "USN-9929-1": {
+            "id": "USN-9929-1",
+            "summary": "curl regression",
+            "related": ["UBUNTU-CVE-2026-8286"],
+            "affected": [
+                {
+                    "package": {"name": "curl", "ecosystem": "Ubuntu:24.04:LTS"},
+                    "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "8.5.0-2ubuntu10.18"}]}],
+                }
+            ],
+        },
+        "UBUNTU-CVE-2026-107495": {
+            "id": "UBUNTU-CVE-2026-107495",
+            "details": "Issue summary: AAD CCM cipher edge case with no distro fix yet.",
+            "severity": [{"type": "Ubuntu", "score": "medium"}],
+            "affected": [
+                {
+                    "package": {"name": "openssl", "ecosystem": "Ubuntu:24.04:LTS"},
+                    "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}]}],
+                }
+            ],
+        },
+        "UBUNTU-CVE-2026-40228": {
+            "id": "UBUNTU-CVE-2026-40228",
+            "details": "Minor ANSI escape issue in systemd-journald.",
+            "severity": [{"type": "Ubuntu", "score": "low"}],
+            "affected": [
+                {
+                    "package": {"name": "systemd", "ecosystem": "Ubuntu:24.04:LTS"},
+                    "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}]}],
+                }
+            ],
+        },
+    }
+
+    class FakeResp:
+        def __init__(self, data: dict) -> None:
+            self._data = data
+
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict:
+            return self._data
+
+    class FakeOsvClient:
+        def __init__(self, *args, **kwargs) -> None:
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args) -> None:
+            return None
+
+        def post(self, url: str, json: dict):
+            results = []
+            for q in json["queries"]:
+                seen_ecosystems.append(q["package"]["ecosystem"])
+                name = q["package"]["name"]
+                if name == "curl":
+                    results.append({"vulns": [{"id": "UBUNTU-CVE-2026-8286"}, {"id": "USN-9929-1"}]})
+                elif name == "openssl":
+                    results.append({"vulns": [{"id": "UBUNTU-CVE-2026-107495"}]})
+                elif name == "systemd":
+                    results.append({"vulns": [{"id": "UBUNTU-CVE-2026-40228"}]})
+                else:
+                    results.append({"vulns": []})
+            return FakeResp({"results": results})
+
+        def get(self, url: str):
+            vid = url.rsplit("/", 1)[-1]
+            return FakeResp(detail_payloads[vid])
+
+    monkeypatch.setattr("sentinux.collectors.packages.httpx.Client", FakeOsvClient)
+
+    ex = FakeExecutor(
+        commands={
+            "dpkg-query -W": CommandResult(
+                "dpkg-query",
+                0,
+                (
+                    "installed\tcurl\t8.5.0-2ubuntu10.17\n"
+                    "installed\topenssl\t3.0.13-0ubuntu3.18\n"
+                    "installed\tsystemd\t255.4-1ubuntu8.19\n"
+                    "config-files\tsamba\t2:4.19.5+dfsg-4ubuntu9\n"
+                ),
+                "",
+            ),
+            "apt list --upgradable": CommandResult("apt", 0, "Listing...\n", ""),
+        }
+    )
+    os_info = OSInfo(
+        distro_id="ubuntu",
+        distro_name="Ubuntu 24.04.5 LTS",
+        version="24.04",
+        family=DistroFamily.UBUNTU,
+        package_manager="apt",
+    )
+    stats: dict[str, int] = {}
+    findings, vulns, notes = collect_package_audit(ex, os_info, include_cve_lookup=True, stats_out=stats)
+    assert notes == []
+    assert seen_ecosystems and all(e == "Ubuntu:24.04:LTS" for e in seen_ecosystems)
+    assert stats["packages_total"] == 3  # removed samba excluded
+    assert stats["cves_fixable"] == 2
+    assert stats["cves_unfixed"] == 2
+
+    by_id = {f.id: f for f in findings}
+    assert "pkg-cve-matches" in by_id
+    assert "pkg-cve-unfixed" in by_id
+
+    # Actionable finding targets ONLY curl (which actually has fixed_version 8.5.0-2ubuntu10.18)
+    fixable_f = by_id["pkg-cve-matches"]
+    assert fixable_f.severity == Severity.HIGH
+    assert fixable_f.remediation is not None
+    cmd = fixable_f.remediation.commands[0]
+    assert "curl" in cmd
+    assert "openssl" not in cmd
+    assert "systemd" not in cmd
+    assert "samba" not in cmd
+
+    # Unfixed finding (openssl + systemd already at latest official version) is INFO with NO bogus apt-get script
+    unfixed_f = by_id["pkg-cve-unfixed"]
+    assert unfixed_f.severity == Severity.INFO
+    assert unfixed_f.remediation is None
+    assert "openssl" in unfixed_f.summary and "systemd" in unfixed_f.summary
+
+    # Enriched vulnerabilities preserve real severity, summary, fixed_version, and fix_available
+    by_cve = {v.cve_id: v for v in vulns}
+    assert by_cve["UBUNTU-CVE-2026-8286"].fixed_version == "8.5.0-2ubuntu10.18"
+    assert by_cve["UBUNTU-CVE-2026-8286"].fix_available is True
+    assert by_cve["USN-9929-1"].severity == Severity.HIGH  # inherited from related CVE
+    assert by_cve["UBUNTU-CVE-2026-107495"].fix_available is False
+    assert "AAD CCM cipher" in by_cve["UBUNTU-CVE-2026-107495"].summary
+    assert by_cve["UBUNTU-CVE-2026-40228"].severity == Severity.LOW
+    assert by_cve["UBUNTU-CVE-2026-40228"].fix_available is False

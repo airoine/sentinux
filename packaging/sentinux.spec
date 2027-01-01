@@ -1,5 +1,5 @@
 Name:           sentinux
-Version:        1.5.0
+Version:        1.5.1
 Release:        1%{?dist}
 Summary:        AI-assisted Linux security auditor & network leak analyzer (CLI + GTK4)
 
@@ -86,6 +86,14 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/sentinux.desktop
 %{_datadir}/icons/hicolor/scalable/apps/sentinux.svg
 
 %changelog
+* Fri Jan 01 2027 Sentinux Contributors - 1.5.1-1
+- Distinguish actionable CVEs (distro patch available) from unfixed/tracked upstream CVEs via release-scoped OSV ecosystems (`Ubuntu:24.04:LTS`, `Debian:12`, `Debian:13`, etc.) and concurrent `/v1/vulns/{id}` enrichment (real Ubuntu/Debian/CVSS severity, concise summaries, and `fixed_version` extraction)
+- Stop generating ineffective `apt-get install --only-upgrade` scripts for packages already at the latest official version with no distro fix (`pkg-cve-unfixed`, informational `INFO` or `LOW` if unfixed severe, 0 false penalty); restrict `pkg-cve-matches` remediation strictly to packages with an actual available fix
+- Filter out uninstalled Debian/Ubuntu `config-files` (`rc`) packages from `dpkg-query` so removed packages no longer trigger false CVE findings
+- Omit dead `BACKUP_DIR` / `backup_file()` code and `/var/backups` notices from generated Bash remediation scripts when no configuration files are directly modified (`files_affected` empty), and accept `-?` as a classic help alias alongside `-h`/`--help` while keeping unknown options rejected (`exit 2`)
+- Display CVE fix status (`Fix: <version>` vs `No distro fix yet`) across CLI tables, summary banners, and the GTK 4 CVEs view (EN/FR/ES/DE)
+- Prevent passphrase-protected SSH keys from logging a false `error` status in Command Log during `ssh-keygen -y -P ''` checks
+
 * Sun Dec 27 2026 Sentinux Contributors - 1.5.0-1
 - Make generated Bash remediation scripts safe by default: simulate in dry-run mode without arguments (no root required) and require explicit `--apply` (or alias `--exec`) as root to perform modifications (thanks to Frédéric L. for testing and feedback)
 - Retain backwards compatibility with `--dry-run`/`-n`, add `-h`/`--help`, and strictly reject unknown or conflicting CLI arguments (`exit 2`)

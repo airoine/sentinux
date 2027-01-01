@@ -53,7 +53,7 @@ Full guides and visual walkthroughs are available in the **[Sentinux GitHub Wiki
 
 ## Key Features
 
-- **Strictly Read-Only — Safe-by-Default Auditable Bash Fix Scripts**: Sentinux never modifies your OS. Select one or multiple findings and let the configured AI (or built-in offline templates) generate a commented, safety-checked `.sh` script with built-in config backups (`/var/backups/sentinux-*`). Generated scripts simulate in dry-run mode **by default** and require explicit `--apply` (or `--exec`) to perform changes so the administrator stays in full control.
+- **Strictly Read-Only — Safe-by-Default Auditable Bash Fix Scripts**: Sentinux never modifies your OS. Select one or multiple findings and let the configured AI (or built-in offline templates) generate a commented, safety-checked `.sh` script with automatic config backups (`/var/backups/sentinux-*`) whenever configuration files are modified. Generated scripts simulate in dry-run mode **by default**, support `-h`/`--help`/`-?`, reject unknown flags (`exit 2`), and require explicit `--apply` (or `--exec`) to perform changes so the administrator stays in full control.
 - **Full Transparency — Built-In Command Execution Log (`sentinux log` + GTK 4 *Command Log* View)**:
   - Records every read-only shell command, file read, existence check, and optional OSV.dev API batch run during an audit — with phase, execution time (ms), line count, `sudo` flag, and status (`OK`, `EMPTY`, `DENIED`, `ERROR`, `TIMEOUT`).
   - Clearly highlights any probes skipped for lack of `sudo` (including localized EN/FR/ES/DE error messages), never stores passwords or raw `stdout`, and is never transmitted to AI providers.
@@ -64,7 +64,7 @@ Full guides and visual walkthroughs are available in the **[Sentinux GitHub Wiki
 - **Multi-Distro Hardening & CVE Auditing (Local & Agentless SSH)**:
   - **Ubuntu / Debian**: `apt`, `dpkg`, `ufw`, `nftables`, `iptables`/`ip6tables`, `AppArmor`, `unattended-upgrades`.
   - **Fedora**: `dnf`, `rpm`, `firewalld`, `nftables`, `iptables`/`ip6tables`, `SELinux`, `dnf-automatic`.
-  - Checks SSH configuration, real inbound host firewall filtering (including Docker-only chain detection and IPv4-vs-IPv6 `ip6tables` gaps), MAC status, kernel `sysctl`, sensitive file permissions (`/etc/shadow`, `~/.ssh`), UID 0 accounts, `sudoers`, risky `systemd` services, and known package CVEs via **OSV.dev**.
+  - Checks SSH configuration, real inbound host firewall filtering (including Docker-only chain detection and IPv4-vs-IPv6 `ip6tables` gaps), MAC status, kernel `sysctl`, sensitive file permissions (`/etc/shadow`, `~/.ssh`), UID 0 accounts, `sudoers`, risky `systemd` services, and release-scoped **OSV.dev** CVEs (separating actionable CVEs with published distro patches from unfixed upstream-tracked advisories, and filtering uninstalled `config-files` packages).
 - **Docker / Podman & Desktop Sandbox Auditing (Flatpak / Snap)**:
   - Detects the classic **Docker UFW/firewall bypass** (`0.0.0.0` host port bindings bypassing UFW rules), `--privileged` containers, mounted `docker.sock`/`podman.sock`, dangerous capabilities, shared host namespaces, root containers, `docker` group members, overly broad **Flatpak** permissions (`--filesystem=host`), and **Snap** `classic` confinement.
 - **Workstation & Dev Hygiene + Persistence Auditing (100% Local, Zero Secret Storage)**:
@@ -124,16 +124,16 @@ Grab the latest `.deb` or `.rpm` from **[GitHub Releases](https://github.com/air
 
 ```bash
 # Ubuntu / Debian Desktop (CLI + GTK 4 desktop app + menu icon)
-sudo apt install ./sentinux_1.5.0_all.deb
+sudo apt install ./sentinux_1.5.1_all.deb
 
 # Ubuntu / Debian Headless Server (CLI only, no GTK dependencies)
-sudo apt install --no-install-recommends ./sentinux_1.5.0_all.deb
+sudo apt install --no-install-recommends ./sentinux_1.5.1_all.deb
 
 # Fedora Workstation (CLI + GTK 4 desktop app + menu icon)
-sudo dnf install ./sentinux-1.5.0-1.*.noarch.rpm
+sudo dnf install ./sentinux-1.5.1-1.*.noarch.rpm
 
 # Fedora Server (CLI only)
-sudo dnf install --setopt=install_weak_deps=False ./sentinux-1.5.0-1.*.noarch.rpm
+sudo dnf install --setopt=install_weak_deps=False ./sentinux-1.5.1-1.*.noarch.rpm
 ```
 
 ### Option 2 — Build Locally from Source
@@ -144,12 +144,12 @@ cd sentinux
 
 # Debian / Ubuntu .deb
 ./packaging/build-deb.sh
-sudo apt install ./dist/sentinux_1.5.0_all.deb
+sudo apt install ./dist/sentinux_1.5.1_all.deb
 
 # Fedora .rpm
 sudo dnf install rpm-build desktop-file-utils python3-devel
 ./packaging/build-rpm.sh
-sudo dnf install ./dist/sentinux-1.5.0-1.*.noarch.rpm
+sudo dnf install ./dist/sentinux-1.5.1-1.*.noarch.rpm
 ```
 
 ### Option 3 — Universal Installer Script

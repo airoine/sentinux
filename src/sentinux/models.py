@@ -337,6 +337,7 @@ class PackageVulnerability(SerializableModel):
     fixed_version: str = ""
     severity: Severity = Severity.MEDIUM
     summary: str = ""
+    fix_available: bool | None = None
 
 
 @dataclass

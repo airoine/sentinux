@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import math
 import re
 import shlex
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 import httpx
 
@@ -71,6 +73,55 @@ OSV_ECOSYSTEM_MAP: dict[DistroFamily, str] = {
     DistroFamily.FEDORA: "Fedora",
 }
 
+_OSV_UNSUPPORTED_FEDORA_IDS = {"fedora", "nobara"}
+
+_SEV_SORT_RANK: dict[Severity, int] = {
+    Severity.CRITICAL: 0,
+    Severity.HIGH: 1,
+    Severity.MEDIUM: 2,
+    Severity.LOW: 3,
+    Severity.INFO: 4,
+    Severity.KNOWN: 5,
+}
+
+
+def resolve_osv_ecosystem(family: DistroFamily, os_info: OSInfo | None = None) -> str | None:
+    """Resolve the most specific OSV.dev ecosystem string for the detected OS release.
+
+    Using release-scoped ecosystems (e.g. ``Ubuntu:24.04:LTS``, ``Debian:12``, ``Debian:13``)
+    avoids cross-release false positives and Ubuntu Pro ESM-only advisories on standard installs.
+    """
+    did = (os_info.distro_id or "").lower().strip() if os_info else ""
+    ver = (os_info.version or "").strip() if os_info else ""
+    distro_name = (os_info.distro_name or "").lower() if os_info else ""
+
+    if family == DistroFamily.UBUNTU:
+        if did == "ubuntu" and re.fullmatch(r"\d{2}\.\d{2}", ver):
+            yy_s, mm_s = ver.split(".")
+            is_lts = "lts" in distro_name or (mm_s == "04" and int(yy_s) % 2 == 0)
+            return f"Ubuntu:{ver}:LTS" if is_lts else f"Ubuntu:{ver}"
+        return "Ubuntu"
+
+    if family == DistroFamily.DEBIAN:
+        if did in ("debian", "raspbian") and re.fullmatch(r"\d+", ver):
+            return f"Debian:{ver}"
+        return "Debian"
+
+    if family == DistroFamily.FEDORA:
+        if did == "rocky":
+            return "Rocky Linux"
+        if did == "almalinux":
+            return "AlmaLinux"
+        if did in ("rhel", "centos"):
+            return "Red Hat"
+        if did in _OSV_UNSUPPORTED_FEDORA_IDS:
+            # OSV.dev does not index a Fedora ecosystem yet (returns HTTP 400);
+            # Fedora relies on `dnf check-update --security`.
+            return None
+        return OSV_ECOSYSTEM_MAP.get(family)
+
+    return OSV_ECOSYSTEM_MAP.get(family)
+
 
 def parse_apt_upgradable(output: str) -> tuple[list[str], list[str]]:
     """Parse `apt list --upgradable` into (all_upgradable, security_upgradable)."""
@@ -101,35 +152,193 @@ def parse_dnf_updates(output: str) -> list[str]:
 
 
 def parse_installed_packages(output: str) -> dict[str, str]:
-    """Parse tab-separated `name\\tversion` package list."""
+    """Parse installed package lists in 2-col (`name\\tversion`) or 3-col (`status\\tname\\tversion`) format.
+
+    When dpkg status is provided in column 1 (`${db:Status-Status}`), only truly ``installed``
+    packages are kept — filtering out removed packages left in ``config-files`` (``rc``) state.
+    """
     pkgs: dict[str, str] = {}
     for line in output.splitlines():
         if "\t" not in line:
             continue
-        name, version = line.split("\t", 1)
-        name = name.strip()
-        version = version.strip()
+        parts = line.split("\t")
+        if len(parts) >= 3:
+            status = parts[0].strip().lower()
+            if status != "installed":
+                continue
+            name = parts[1].strip()
+            version = parts[2].strip()
+        else:
+            name = parts[0].strip()
+            version = parts[1].strip()
         if name and version:
             pkgs[name] = version
     return pkgs
+
+
+def _score_cvss3_vector(vector: str) -> float | None:
+    """Compute CVSS v3.0 / v3.1 Base Score from a vector string (stdlib-only)."""
+    if not vector or not vector.upper().startswith("CVSS:3."):
+        return None
+    metrics: dict[str, str] = {}
+    for part in vector.split("/")[1:]:
+        if ":" in part:
+            k, v = part.split(":", 1)
+            metrics[k.upper()] = v.upper()
+
+    av_map = {"N": 0.85, "A": 0.62, "L": 0.55, "P": 0.20}
+    ac_map = {"L": 0.77, "H": 0.44}
+    ui_map = {"N": 0.85, "R": 0.62}
+    cia_map = {"N": 0.0, "L": 0.22, "H": 0.56}
+    scope = metrics.get("S")
+    if scope not in ("U", "C"):
+        return None
+    pr_map = {"N": 0.85, "L": 0.68 if scope == "C" else 0.62, "H": 0.50 if scope == "C" else 0.27}
+
+    try:
+        av = av_map[metrics["AV"]]
+        ac = ac_map[metrics["AC"]]
+        pr = pr_map[metrics["PR"]]
+        ui = ui_map[metrics["UI"]]
+        c = cia_map[metrics["C"]]
+        i = cia_map[metrics["I"]]
+        a = cia_map[metrics["A"]]
+    except KeyError:
+        return None
+
+    iss = 1.0 - ((1.0 - c) * (1.0 - i) * (1.0 - a))
+    if iss <= 0:
+        return 0.0
+    impact = 6.42 * iss if scope == "U" else (7.52 * (iss - 0.029) - 3.25 * ((iss - 0.02) ** 15))
+    if impact <= 0:
+        return 0.0
+    exploitability = 8.22 * av * ac * pr * ui
+    raw = min(impact + exploitability, 10.0) if scope == "U" else min(1.08 * (impact + exploitability), 10.0)
+    return math.ceil(raw * 10.0) / 10.0
+
+
+def _extract_osv_affected_info(
+    detail: dict,
+    pkg_name: str,
+    ecosystem: str,
+) -> tuple[bool, str, str]:
+    """Inspect an OSV advisory's ``affected`` list for `(pkg_name, ecosystem)`.
+
+    Returns ``(matched_affected, fixed_version, distro_urgency)``.
+    """
+    matched = False
+    fixed_versions: list[str] = []
+    urgencies: list[str] = []
+    is_scoped_eco = ":" in ecosystem
+    eco_prefix = f"{ecosystem}:"
+
+    for aff in detail.get("affected") or []:
+        if not isinstance(aff, dict):
+            continue
+        pkg = aff.get("package") or {}
+        aff_eco = str(pkg.get("ecosystem") or "")
+        if is_scoped_eco:
+            if aff_eco != ecosystem:
+                continue
+        else:
+            if aff_eco != ecosystem:
+                if not aff_eco.startswith(eco_prefix) or ":Pro:" in aff_eco:
+                    continue
+
+        aff_pkg_name = str(pkg.get("name") or "")
+        eco_spec = aff.get("ecosystem_specific") or {}
+        bin_names = {
+            str(b.get("binary_name") or "")
+            for b in (eco_spec.get("binaries") or [])
+            if isinstance(b, dict)
+        }
+        if aff_pkg_name != pkg_name and pkg_name not in bin_names:
+            continue
+
+        matched = True
+        for rng in aff.get("ranges") or []:
+            if not isinstance(rng, dict):
+                continue
+            for ev in rng.get("events") or []:
+                if isinstance(ev, dict) and ev.get("fixed"):
+                    fixed_versions.append(str(ev["fixed"]))
+
+        urg = str(eco_spec.get("urgency") or "").strip().lower()
+        if urg:
+            urgencies.append(urg)
+
+    fixed_ver = fixed_versions[-1] if fixed_versions else ""
+    urgency = urgencies[0] if urgencies else ""
+    return matched, fixed_ver, urgency
+
+
+def _extract_osv_summary(detail: dict, vid: str, pkg_name: str) -> str:
+    """Extract a concise human-readable advisory summary from an OSV record."""
+    summary = str(detail.get("summary") or "").strip()
+    if summary:
+        return summary[:160]
+    details = str(detail.get("details") or "").strip()
+    if details:
+        collapsed = " ".join(details.split())
+        if collapsed.lower().startswith("issue summary:"):
+            collapsed = collapsed[len("issue summary:") :].strip()
+        if len(collapsed) > 140:
+            collapsed = collapsed[:137].rstrip(" ,;:-") + "…"
+        if collapsed:
+            return collapsed
+    return f"Vulnérabilité connue ({vid}) sur {pkg_name}"
+
+
+def _fetch_osv_details(
+    client: httpx.Client,
+    vuln_ids: list[str],
+    *,
+    max_lookups: int = 80,
+) -> dict[str, dict]:
+    """Concurrently fetch full OSV advisory JSONs for unique IDs to obtain severity, summary, and fixed versions."""
+    if not vuln_ids or not hasattr(client, "get"):
+        return {}
+    targets = vuln_ids[:max_lookups]
+
+    def _get_one(vid: str) -> tuple[str, dict | None]:
+        try:
+            resp = client.get(f"https://api.osv.dev/v1/vulns/{vid}")
+            resp.raise_for_status()
+            data = resp.json()
+            return vid, data if isinstance(data, dict) else None
+        except Exception:
+            return vid, None
+
+    details: dict[str, dict] = {}
+    workers = max(1, min(8, len(targets)))
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        for vid, payload in pool.map(_get_one, targets):
+            if payload is not None:
+                details[vid] = payload
+    return details
 
 
 def query_osv_vulnerabilities(
     packages: dict[str, str],
     family: DistroFamily,
     *,
+    os_info: OSInfo | None = None,
+    upgradable_packages: set[str] | None = None,
     timeout: float = 15.0,
     deep_scan: bool = False,
     batch_size: int = 200,
+    max_detail_lookups: int = 80,
     executor: CommandExecutor | None = None,
     stats_out: dict[str, int] | None = None,
 ) -> tuple[list[PackageVulnerability], str | None]:
-    """Query OSV.dev batch API for known CVEs.
+    """Query OSV.dev batch API + advisory details for known CVEs.
 
     Standard mode checks up to 60 prioritized security packages in a single request.
     Deep scan mode queries 100% of installed packages across paginated batches.
+    Matching advisories are enriched via ``GET /v1/vulns/{id}`` to retrieve real distro
+    severity, concise summaries, and whether a fixed package version is actually published.
     """
-    ecosystem = OSV_ECOSYSTEM_MAP.get(family)
+    ecosystem = resolve_osv_ecosystem(family, os_info)
     if not ecosystem or not packages:
         if stats_out is not None:
             stats_out["packages_osv_checked"] = 0
@@ -156,9 +365,10 @@ def query_osv_vulnerabilities(
 
     eff_batch = max(1, min(batch_size, 500))
     chunks = [selected[i : i + eff_batch] for i in range(0, len(selected), eff_batch)]
-    vulns: list[PackageVulnerability] = []
+    raw_hits: list[tuple[str, str, str, dict]] = []
     seen: set[tuple[str, str]] = set()
     total_batches = len(chunks)
+    upgradable_set = upgradable_packages or set()
 
     try:
         with httpx.Client(timeout=timeout) as client:
@@ -183,17 +393,7 @@ def query_osv_vulnerabilities(
                             continue
                         seen.add(key)
                         batch_hits += 1
-                        summary = vuln.get("summary") or f"Vulnérabilité connue ({vid}) sur {pkg_name}"
-                        sev = _infer_osv_severity(vuln)
-                        vulns.append(
-                            PackageVulnerability(
-                                package_name=pkg_name,
-                                installed_version=pkg_ver,
-                                cve_id=vid,
-                                severity=sev,
-                                summary=summary,
-                            )
-                        )
+                        raw_hits.append((pkg_name, pkg_ver, vid, vuln))
 
                 if executor is not None:
                     mode_tag = "deep" if deep_scan else "standard"
@@ -206,6 +406,32 @@ def query_osv_vulnerabilities(
                         note=f"{batch_hits} CVE match(es)",
                         phase="packages",
                     )
+
+            # Enrich unique advisory IDs (priority packages first) to determine real severity & fixed versions
+            unique_ids: list[str] = []
+            seen_ids: set[str] = set()
+            for _pkg_name, _ver, vid, _raw in sorted(
+                raw_hits, key=lambda item: (0 if item[0] in PRIORITY_PACKAGES else 1, item[0], item[2])
+            ):
+                if vid not in seen_ids:
+                    seen_ids.add(vid)
+                    unique_ids.append(vid)
+
+            details_by_id: dict[str, dict] = {}
+            if unique_ids and hasattr(client, "get"):
+                t_det = time.perf_counter()
+                details_by_id = _fetch_osv_details(client, unique_ids, max_lookups=max_detail_lookups)
+                det_ms = int((time.perf_counter() - t_det) * 1000)
+                if executor is not None and details_by_id:
+                    executor.record_external_event(
+                        kind="api",
+                        command=f"GET https://api.osv.dev/v1/vulns/<id> ({len(details_by_id)}/{len(unique_ids)} advisories)",
+                        duration_ms=det_ms,
+                        status="ok",
+                        output_lines=len(details_by_id),
+                        note=f"{len(details_by_id)} enriched",
+                        phase="packages",
+                    )
     except Exception as exc:
         if executor is not None:
             executor.record_external_event(
@@ -216,8 +442,47 @@ def query_osv_vulnerabilities(
                 note=str(exc)[:140],
                 phase="packages",
             )
-        return vulns, f"Consultation OSV.dev indisponible (mode hors-ligne ou erreur réseau) : {exc}"
+        return [], f"Consultation OSV.dev indisponible (mode hors-ligne ou erreur réseau) : {exc}"
 
+    vulns: list[PackageVulnerability] = []
+    for pkg_name, pkg_ver, vid, batch_vuln in raw_hits:
+        detail = details_by_id.get(vid)
+        merged = detail if detail is not None else batch_vuln
+        fixed_ver = ""
+        distro_urgency = ""
+        fix_available: bool | None = None
+
+        if detail is not None:
+            matched_aff, fixed_ver, distro_urgency = _extract_osv_affected_info(detail, pkg_name, ecosystem)
+            if fixed_ver or pkg_name in upgradable_set:
+                fix_available = True
+            elif matched_aff:
+                fix_available = False
+        elif pkg_name in upgradable_set:
+            fix_available = True
+
+        summary = _extract_osv_summary(merged, vid, pkg_name)
+        sev = _infer_osv_severity(merged, distro_urgency=distro_urgency, related_details=details_by_id)
+        vulns.append(
+            PackageVulnerability(
+                package_name=pkg_name,
+                installed_version=pkg_ver,
+                cve_id=vid,
+                fixed_version=fixed_ver,
+                severity=sev,
+                summary=summary,
+                fix_available=fix_available,
+            )
+        )
+
+    vulns.sort(
+        key=lambda v: (
+            0 if v.fix_available is True else (1 if v.fix_available is None else 2),
+            _SEV_SORT_RANK.get(v.severity, 99),
+            v.package_name,
+            v.cve_id,
+        )
+    )
     return vulns, None
 
 
@@ -346,8 +611,44 @@ def _check_package_integrity(
     ]
 
 
-def _infer_osv_severity(vuln: dict) -> Severity:
-    db_sev = str(vuln.get("database_specific", {}).get("severity", "")).upper()
+def _infer_osv_severity(
+    vuln: dict,
+    *,
+    distro_urgency: str = "",
+    related_details: dict[str, dict] | None = None,
+    _depth: int = 0,
+) -> Severity:
+    # 1. Distro-native Ubuntu priority rating (reflects distro defaults/backports)
+    sev_entries = vuln.get("severity") or []
+    for entry in sev_entries:
+        if not isinstance(entry, dict):
+            continue
+        if str(entry.get("type") or "").lower() == "ubuntu":
+            score_txt = str(entry.get("score") or "").strip().lower()
+            if score_txt == "critical":
+                return Severity.CRITICAL
+            if score_txt == "high":
+                return Severity.HIGH
+            if score_txt == "medium":
+                return Severity.MEDIUM
+            if score_txt == "low":
+                return Severity.LOW
+            if score_txt in ("negligible", "untriaged"):
+                return Severity.INFO
+
+    # 2. Debian security tracker urgency
+    urg = (distro_urgency or "").strip().lower()
+    if urg in ("high", "end-of-life"):
+        return Severity.HIGH
+    if urg == "medium":
+        return Severity.MEDIUM
+    if urg == "low":
+        return Severity.LOW
+    if urg == "unimportant":
+        return Severity.INFO
+
+    # 3. Advisory database_specific severity (GHSA / batch mock payloads)
+    db_sev = str((vuln.get("database_specific") or {}).get("severity", "")).upper()
     if "CRITICAL" in db_sev:
         return Severity.CRITICAL
     if "HIGH" in db_sev:
@@ -356,7 +657,37 @@ def _infer_osv_severity(vuln: dict) -> Severity:
         return Severity.MEDIUM
     if "LOW" in db_sev:
         return Severity.LOW
-    text = str(vuln.get("summary", "")).lower()
+
+    # 4. CVSS v3 vector base score
+    best_cvss: float | None = None
+    for entry in sev_entries:
+        if not isinstance(entry, dict):
+            continue
+        if str(entry.get("type") or "").upper() == "CVSS_V3":
+            sc = _score_cvss3_vector(str(entry.get("score") or ""))
+            if sc is not None and (best_cvss is None or sc > best_cvss):
+                best_cvss = sc
+    if best_cvss is not None:
+        if best_cvss >= 9.0:
+            return Severity.CRITICAL
+        if best_cvss >= 7.0:
+            return Severity.HIGH
+        if best_cvss >= 4.0:
+            return Severity.MEDIUM
+        return Severity.LOW
+
+    # 5. USN/DSA notices often omit severity and point to related CVE entries
+    if related_details and _depth == 0:
+        rel_sevs: list[Severity] = []
+        for rel_id in vuln.get("related") or []:
+            rel_obj = related_details.get(str(rel_id))
+            if rel_obj is not None:
+                rel_sevs.append(_infer_osv_severity(rel_obj, _depth=1))
+        if rel_sevs:
+            return min(rel_sevs, key=lambda s: _SEV_SORT_RANK.get(s, 99))
+
+    # 6. Keyword fallback
+    text = f"{vuln.get('summary') or ''} {str(vuln.get('details') or '')[:240]}".lower()
     if any(w in text for w in ("remote code execution", "rce", "privilege escalation", "arbitrary code")):
         return Severity.CRITICAL
     if any(w in text for w in ("bypass", "overflow", "use-after-free", "injection")):
@@ -377,15 +708,19 @@ def collect_package_audit(
     vulns: list[PackageVulnerability] = []
     notes: list[str] = []
     installed: dict[str, str] = {}
+    upgradable_pkgs: set[str] = set()
 
     if os_info.package_manager == "apt":
-        inst_res = executor.run("dpkg-query -W -f='${Package}\\t${Version}\\n' 2>/dev/null")
+        inst_res = executor.run(
+            "dpkg-query -W -f='${db:Status-Status}\\t${Package}\\t${Version}\\n' 2>/dev/null"
+        )
         if inst_res.ok:
             installed = parse_installed_packages(inst_res.stdout)
 
         upd_res = executor.run("apt list --upgradable 2>/dev/null")
         if upd_res.ok:
             all_upd, sec_upd = parse_apt_upgradable(upd_res.stdout)
+            upgradable_pkgs.update(all_upd)
             if sec_upd:
                 sample = ", ".join(sec_upd[:15])
                 findings.append(
@@ -454,6 +789,7 @@ def collect_package_audit(
 
         sec_res = executor.run("dnf check-update --security -q 2>/dev/null || true")
         sec_upd = parse_dnf_updates(sec_res.stdout)
+        upgradable_pkgs.update(sec_upd)
         if sec_upd:
             sample = ", ".join(sec_upd[:15])
             findings.append(
@@ -511,25 +847,43 @@ def collect_package_audit(
         vulns, osv_note = query_osv_vulnerabilities(
             installed,
             os_info.family,
+            os_info=os_info,
+            upgradable_packages=upgradable_pkgs,
             deep_scan=deep_scan,
             executor=executor,
             stats_out=stats_out,
         )
         if osv_note:
             notes.append(osv_note)
-        if vulns:
-            crit_or_high = [v for v in vulns if v.severity in (Severity.CRITICAL, Severity.HIGH)]
-            sev = Severity.CRITICAL if any(v.severity == Severity.CRITICAL for v in vulns) else (
-                Severity.HIGH if crit_or_high else Severity.MEDIUM
+
+        actionable_vulns = [v for v in vulns if v.fix_available is not False]
+        unfixed_vulns = [v for v in vulns if v.fix_available is False]
+        if stats_out is not None:
+            stats_out["cves_fixable"] = len(actionable_vulns)
+            stats_out["cves_unfixed"] = len(unfixed_vulns)
+
+        if actionable_vulns:
+            best_sev = min(
+                (v.severity for v in actionable_vulns),
+                key=lambda s: _SEV_SORT_RANK.get(s, 99),
             )
-            pkg_names = sorted({v.package_name for v in vulns})
-            cve_ids = sorted({v.cve_id for v in vulns})[:20]
+            sev = Severity.LOW if best_sev == Severity.INFO else best_sev
+            pkg_names = sorted({v.package_name for v in actionable_vulns})
+            cve_ids = sorted({v.cve_id for v in actionable_vulns})[:20]
             evidence_lines = [
-                f"{v.package_name} ({v.installed_version}) -> {v.cve_id} [{v.severity.value}] : {v.summary[:100]}"
-                for v in vulns[:15]
+                (
+                    f"{v.package_name} ({v.installed_version} -> {v.fixed_version}) -> {v.cve_id} "
+                    f"[{v.severity.value}] : {v.summary[:100]}"
+                    if v.fixed_version
+                    else f"{v.package_name} ({v.installed_version}) -> {v.cve_id} "
+                    f"[{v.severity.value}] : {v.summary[:100]}"
+                )
+                for v in actionable_vulns[:15]
             ]
             upgrade_cmd = (
-                [f"apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install --only-upgrade -y {' '.join(pkg_names[:20])}"]
+                [
+                    f"apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install --only-upgrade -y {' '.join(pkg_names[:20])}"
+                ]
                 if os_info.package_manager == "apt"
                 else [f"dnf upgrade -y {' '.join(pkg_names[:20])}"]
             )
@@ -538,29 +892,72 @@ def collect_package_audit(
                     id="pkg-cve-matches",
                     category="packages",
                     severity=sev,
-                    title=f"{len(vulns)} vulnérabilité(s) connue(s) (OSV/CVE) détectée(s) sur {len(pkg_names)} paquet(s)",
-                    summary=f"Paquets concernés : {', '.join(pkg_names[:10])}",
+                    title=f"{len(actionable_vulns)} vulnérabilité(s) CVE corrigible(s) détectée(s) sur {len(pkg_names)} paquet(s)",
+                    summary=f"Correctifs publiés pour : {', '.join(pkg_names[:10])}",
                     evidence="\n".join(evidence_lines),
                     explanation=(
-                        "Le croisement des versions installées avec la base publique OSV.dev indique "
-                        "des avis de sécurité correspondants. Certains correctifs peuvent être rétroportés "
-                        "par la distribution : vérifiez les mises à jour disponibles."
+                        "Le croisement des versions installées avec OSV.dev indique que des correctifs "
+                        "officiels sont publiés par votre distribution pour ces vulnérabilités."
                     ),
                     recommendation="Mettre à jour en priorité les paquets listés via le gestionnaire de paquets officiel.",
                     cve_ids=cve_ids,
                     remediation=RemediationAction(
                         id="fix-vulnerable-packages",
-                        title="Mettre à jour les paquets affectés par des CVE",
-                        description="Met à jour les paquets signalés depuis les dépôts officiels de la distribution.",
+                        title="Mettre à jour les paquets affectés par des CVE corrigibles",
+                        description="Actualise le cache et met à jour uniquement les paquets disposant d'un correctif officiel.",
                         commands=upgrade_cmd,
                         files_affected=[],
                         risk_level=RiskLevel.HIGH,
                         requires_root=True,
                         crash_warning="La mise à jour de bibliothèques système ou services peut provoquer un redémarrage de service.",
+                        rollback_hint=(
+                            "Consulter /var/log/apt/history.log pour identifier les paquets mis à jour."
+                            if os_info.package_manager == "apt"
+                            else "dnf history undo last"
+                        ),
                     ),
                 )
             )
 
-    # Clean regex usage for safety check
-    _ = re
+        if unfixed_vulns:
+            unfixed_pkgs = sorted({v.package_name for v in unfixed_vulns})
+            unfixed_cves = sorted({v.cve_id for v in unfixed_vulns})[:20]
+            has_severe_unfixed = any(
+                v.severity in (Severity.CRITICAL, Severity.HIGH) for v in unfixed_vulns
+            )
+            unfixed_sev = Severity.LOW if has_severe_unfixed else Severity.INFO
+            unfixed_evidence = [
+                f"{v.package_name} ({v.installed_version}) -> {v.cve_id} [{v.severity.value}, aucun correctif distro] : {v.summary[:95]}"
+                for v in unfixed_vulns[:15]
+            ]
+            findings.append(
+                Finding(
+                    id="pkg-cve-unfixed",
+                    category="packages",
+                    severity=unfixed_sev,
+                    title=(
+                        f"{len(unfixed_vulns)} CVE suivie(s) sans correctif disponible dans les dépôts "
+                        f"({len(unfixed_pkgs)} paquet(s))"
+                    ),
+                    summary=(
+                        f"Paquets déjà à jour ({', '.join(unfixed_pkgs[:10])}) : "
+                        "aucun correctif APT/DNF publié pour l'instant."
+                    ),
+                    evidence="\n".join(unfixed_evidence),
+                    explanation=(
+                        "OSV.dev recense des vulnérabilités ouvertes dans le suivi de sécurité de votre distribution "
+                        "pour lesquelles aucune version corrigée n'est encore publiée dans les dépôts standards "
+                        "(priorité basse/différée, correctif amont en attente ou couverture étendue type Ubuntu Pro ESM). "
+                        "Exécuter `apt-get install --only-upgrade` ne peut donc rien modifier tant que l'éditeur "
+                        "n'a pas publié de mise à jour."
+                    ),
+                    recommendation=(
+                        "Aucune commande automatique n'est générée car vos paquets sont déjà en dernière version officielle. "
+                        "Surveillez les prochaines mises à jour système ou marquez ce constat en KNOWN si le risque est accepté."
+                    ),
+                    cve_ids=unfixed_cves,
+                    remediation=None,
+                )
+            )
+
     return findings, vulns, notes

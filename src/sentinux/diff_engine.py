@@ -42,6 +42,7 @@ def _cves_map(report: AuditReport) -> dict[str, str]:
     return {
         f"{v.cve_id}:{v.package_name}": f"{v.cve_id} ({v.package_name} {v.installed_version})"
         for v in report.vulnerabilities
+        if v.fix_available is not False
     }
 
 
