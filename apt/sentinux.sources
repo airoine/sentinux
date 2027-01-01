@@ -1,0 +1,5 @@
+Types: deb
+URIs: https://airoine.github.io/sentinux/apt
+Suites: stable
+Components: main
+Signed-By: /usr/share/keyrings/sentinux-archive-keyring.gpg

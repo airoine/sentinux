@@ -1,0 +1,20 @@
+Package: sentinux
+Version: 1.5.1
+Architecture: all
+Maintainer: Sentinux Contributors <https://github.com/airoine/sentinux>
+Depends: python3 (>= 3.11), python3-typer, python3-rich, python3-httpx, python3-paramiko, python3-cryptography, python3-dotenv
+Recommends: python3-gi, gir1.2-gtk-4.0, gir1.2-secret-1, libnotify-bin, tcpdump
+Filename: pool/main/s/sentinux/sentinux_1.5.1_all.deb
+Size: 165140
+MD5sum: be160d60caa17943dcc6f1ec8ef3a0e4
+SHA1: caec20637578abbf1e241a43aac425ec8955d112
+SHA256: 50c23409f5894825b83e5854b81bfbbc408b365bdc542f7ad36f960ec6875c9d
+Section: admin
+Priority: optional
+Homepage: https://github.com/airoine/sentinux
+Description: AI-assisted Linux security auditor and network leak analyzer
+ Sentinux audits local Linux workstations and remote SSH servers (Ubuntu,
+ Debian, Fedora) for software vulnerabilities (CVE), hardening weaknesses,
+ and inbound/outbound network leaks. Includes a server CLI and a native
+ GTK 4 desktop interface with a fail-closed AI privacy scrubber.
+

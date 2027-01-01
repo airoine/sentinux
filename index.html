@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Sentinux — Official APT &amp; RPM Package Repositories</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #f6f8fa; --card: #ffffff; --fg: #1f2328; --muted: #59636e;
+      --border: #d0d7de; --code-bg: #eef1f4; --accent: #0969da;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0d1117; --card: #161b22; --fg: #e6edf3; --muted: #8b949e;
+        --border: #30363d; --code-bg: #0b0f14; --accent: #58a6ff;
+      }
+    }
+    body {
+      margin: 0; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: var(--bg); color: var(--fg); line-height: 1.55;
+    }
+    main { max-width: 860px; margin: 2.5rem auto; padding: 0 1.25rem; }
+    .card {
+      background: var(--card); border: 1px solid var(--border);
+      border-radius: 10px; padding: 1.25rem 1.5rem; margin-bottom: 1.25rem;
+    }
+    h1 { margin: 0 0 .35rem; font-size: 1.85rem; }
+    h2 { margin: 0 0 .75rem; font-size: 1.2rem; }
+    p.meta { margin: 0; color: var(--muted); font-size: .95rem; }
+    pre {
+      background: var(--code-bg); border: 1px solid var(--border);
+      border-radius: 8px; padding: .9rem 1rem; overflow-x: auto; font-size: .88rem;
+    }
+    code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    ul { margin: .4rem 0 0; padding-left: 1.25rem; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 1rem; }
+  </style>
+</head>
+<body>
+  <main>
+    <div class="card">
+      <h1>Sentinux Package Repositories</h1>
+      <p class="meta">
+        Official GPG-signed <strong>APT</strong> (Ubuntu, Debian, Raspberry Pi OS) and
+        <strong>DNF / RPM</strong> (Fedora) repositories for automatic updates ·
+        Latest version: <strong>v1.5.1</strong> · Updated: 2027-01-01 18:26 UTC
+      </p>
+      <p style="margin-top:.75rem;">
+        <a href="https://github.com/airoine/sentinux">GitHub Repository</a> ·
+        <a href="https://github.com/airoine/sentinux/releases">Releases</a> ·
+        <a href="https://github.com/airoine/sentinux/wiki">Documentation Wiki</a> ·
+        <a href="https://github.com/airoine/sentinux/discussions">Discussions</a>
+      </p>
+    </div>
+
+    <div class="card">
+      <h2>Ubuntu / Debian / Linux Mint / Raspberry Pi OS (APT)</h2>
+      <p class="meta">Once added, Sentinux updates automatically with <code>sudo apt update &amp;&amp; sudo apt upgrade</code>.</p>
+      <pre><code>curl -fsSL https://airoine.github.io/sentinux/sentinux.gpg \
+  | sudo tee /usr/share/keyrings/sentinux-archive-keyring.gpg &gt;/dev/null
+curl -fsSL https://airoine.github.io/sentinux/apt/sentinux.sources \
+  | sudo tee /etc/apt/sources.list.d/sentinux.sources &gt;/dev/null
+sudo apt update
+sudo apt install sentinux                         # Desktop (CLI + GTK 4)
+# or: sudo apt install --no-install-recommends sentinux  # Server (CLI only)</code></pre>
+    </div>
+
+    <div class="card">
+      <h2>Fedora (DNF)</h2>
+      <p class="meta">Once added, Sentinux updates automatically with <code>sudo dnf upgrade</code>.</p>
+      <pre><code>sudo curl -fsSL https://airoine.github.io/sentinux/rpm/sentinux.repo \
+  -o /etc/yum.repos.d/sentinux.repo
+sudo dnf install sentinux                         # Workstation (CLI + GTK 4)
+# or: sudo dnf install --setopt=install_weak_deps=False sentinux  # Server (CLI only)</code></pre>
+    </div>
+
+    <div class="card">
+      <h2>GPG Signing Key</h2>
+      <p class="meta"><strong>Signer:</strong> Sentinux Package Signing Key &lt;airoine@rone.fr&gt; · Expires: 2031-12-31</p>
+      <p class="meta"><strong>Fingerprint:</strong> <code>05C8 ADA6 FA93 43BE 020F 06D9 EDEF 3E72 FC04 74AE</code></p>
+      <p style="margin-top:.6rem;">
+        Public key downloads:
+        <a href="sentinux.gpg"><code>sentinux.gpg</code></a> (binary keyring for APT) ·
+        <a href="sentinux.asc"><code>sentinux.asc</code></a> (ASCII-armored for DNF / verification) ·
+        <a href="apt/sentinux.sources"><code>apt/sentinux.sources</code></a> ·
+        <a href="rpm/sentinux.repo"><code>rpm/sentinux.repo</code></a>
+      </p>
+    </div>
+
+    <div class="grid">
+      <div class="card">
+        <h2>Available .deb Packages</h2>
+        <ul><li><a href="apt/pool/main/s/sentinux/sentinux_1.5.1_all.deb">sentinux_1.5.1_all.deb</a></li></ul>
+      </div>
+      <div class="card">
+        <h2>Available .rpm Packages</h2>
+        <ul><li><a href="rpm/packages/sentinux-1.5.1-1.fc41.noarch.rpm">sentinux-1.5.1-1.fc41.noarch.rpm</a></li></ul>
+      </div>
+    </div>
+  </main>
+</body>
+</html>
