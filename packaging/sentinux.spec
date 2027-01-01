@@ -1,5 +1,5 @@
 Name:           sentinux
-Version:        1.5.1
+Version:        1.5.2
 Release:        1%{?dist}
 Summary:        AI-assisted Linux security auditor & network leak analyzer (CLI + GTK4)
 
@@ -86,6 +86,13 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/sentinux.desktop
 %{_datadir}/icons/hicolor/scalable/apps/sentinux.svg
 
 %changelog
+* Fri Jan 01 2027 Sentinux Contributors - 1.5.2-1
+- Add native Raspberry Pi OS (Debian 13 Trixie / Bookworm) and ARM (`aarch64` / `armv7l`) hardware inventory: `/proc/device-tree/model` & SoC detection, `vcgencmd` bootloader firmware version/date and temperature fallback, DRM GPU detection (Broadcom VideoCore, ARM Mali, Adreno, Apple Silicon), big.LITTLE `lscpu` & `/proc/cpuinfo` fallback, accurate ARM boot mode & soldered RAM notes (skipping x86 `dmidecode`/`mokutil` probes when SMBIOS/UEFI is absent)
+- Fix ARM CPU vulnerability remediation in Deep Scan (`check_cpu_vulnerabilities`): never recommend x86 `intel-microcode` / `amd64-microcode` packages on `aarch64`/`arm*` hosts; recommend OS kernel/ARM firmware updates instead
+- Add strictly read-only Raspberry Pi EEPROM bootloader update check (`rpi-eeprom-update`, `deep-rpi-eeprom-updates`) in Deep Scan mode alongside `fwupdmgr`
+- Improve Debian 13 Trixie / Raspberry Pi OS detection (`VERSION_CODENAME` fallback when `VERSION_ID` is empty, `raspi-firmware`/`rpi-eeprom`/`firmware-brcm80211`/`libcurl4t64` OSV priority packages) and add Python 3.13 to the CI test matrix
+- Add official GPG-signed APT & DNF/RPM package repository publishing workflow (GitHub Pages)
+
 * Fri Jan 01 2027 Sentinux Contributors - 1.5.1-1
 - Distinguish actionable CVEs (distro patch available) from unfixed/tracked upstream CVEs via release-scoped OSV ecosystems (`Ubuntu:24.04:LTS`, `Debian:12`, `Debian:13`, etc.) and concurrent `/v1/vulns/{id}` enrichment (real Ubuntu/Debian/CVSS severity, concise summaries, and `fixed_version` extraction)
 - Stop generating ineffective `apt-get install --only-upgrade` scripts for packages already at the latest official version with no distro fix (`pkg-cve-unfixed`, informational `INFO` or `LOW` if unfixed severe, 0 false penalty); restrict `pkg-cve-matches` remediation strictly to packages with an actual available fix

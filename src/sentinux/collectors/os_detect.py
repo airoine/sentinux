@@ -9,6 +9,13 @@ UBUNTU_IDS = {"ubuntu", "pop", "linuxmint", "elementary", "zorin", "neon"}
 DEBIAN_IDS = {"debian", "kali", "raspbian", "devuan", "mx", "pureos"}
 FEDORA_IDS = {"fedora", "rhel", "centos", "rocky", "almalinux", "nobara"}
 
+DEBIAN_CODENAME_VERSIONS: dict[str, str] = {
+    "bullseye": "11",
+    "bookworm": "12",
+    "trixie": "13",
+    "forky": "14",
+}
+
 
 def parse_os_release(content: str) -> dict[str, str]:
     """Parse /etc/os-release key=value lines into a dictionary."""
@@ -53,6 +60,10 @@ def detect_os(executor: CommandExecutor) -> OSInfo:
     id_like = parsed.get("ID_LIKE", "")
     distro_name = parsed.get("PRETTY_NAME") or parsed.get("NAME") or "Unknown Linux"
     version = parsed.get("VERSION_ID", "")
+    if not version:
+        codename = parsed.get("VERSION_CODENAME", "").lower().strip()
+        if codename in DEBIAN_CODENAME_VERSIONS:
+            version = DEBIAN_CODENAME_VERSIONS[codename]
     family = classify_distro_family(distro_id, id_like)
 
     uname_res = executor.run("uname -r; uname -m; hostname; id -u")

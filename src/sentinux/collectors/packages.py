@@ -35,6 +35,7 @@ PRIORITY_PACKAGES = {
     "systemd",
     "curl",
     "libcurl4",
+    "libcurl4t64",
     "nginx",
     "apache2",
     "httpd",
@@ -65,6 +66,9 @@ PRIORITY_PACKAGES = {
     "polkitd",
     "polkit",
     "kernel",
+    "raspi-firmware",
+    "rpi-eeprom",
+    "firmware-brcm80211",
 }
 
 OSV_ECOSYSTEM_MAP: dict[DistroFamily, str] = {
@@ -103,8 +107,12 @@ def resolve_osv_ecosystem(family: DistroFamily, os_info: OSInfo | None = None) -
         return "Ubuntu"
 
     if family == DistroFamily.DEBIAN:
-        if did in ("debian", "raspbian") and re.fullmatch(r"\d+", ver):
-            return f"Debian:{ver}"
+        if did in ("debian", "raspbian"):
+            if re.fullmatch(r"\d+", ver):
+                return f"Debian:{ver}"
+            for codename, num in (("trixie", "13"), ("bookworm", "12"), ("bullseye", "11"), ("forky", "14")):
+                if codename in distro_name:
+                    return f"Debian:{num}"
         return "Debian"
 
     if family == DistroFamily.FEDORA:

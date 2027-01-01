@@ -90,3 +90,49 @@ def test_detect_active_iptables_and_ferm_services():
     )
     info = detect_os(ex)
     assert info.firewall_tool == "iptables"
+
+
+def test_detect_raspberry_pi_os_trixie_64bit_and_32bit_codename_fallback():
+    from sentinux.collectors.packages import resolve_osv_ecosystem
+
+    # Raspberry Pi OS 64-bit Trixie (even if VERSION_ID is omitted on early/testing images)
+    ex64 = FakeExecutor(
+        files={
+            "/etc/os-release": (
+                'PRETTY_NAME="Debian GNU/Linux 13 (trixie)"\n'
+                'ID=debian\n'
+                'VERSION_CODENAME=trixie\n'
+            ),
+        },
+        commands={
+            "uname -r": CommandResult("uname", 0, "6.12.20+rpt-rpi-2712\naarch64\nrpi5\n1000\n", ""),
+            "for cmd in apt-get": CommandResult("tools", 0, "apt-get\nnft\nsudo\n", ""),
+        },
+    )
+    info64 = detect_os(ex64)
+    assert info64.family == DistroFamily.DEBIAN
+    assert info64.version == "13"
+    assert info64.arch == "aarch64"
+    assert resolve_osv_ecosystem(info64.family, info64) == "Debian:13"
+
+    # Raspberry Pi OS 32-bit Trixie (ID=raspbian, armv7l)
+    ex32 = FakeExecutor(
+        files={
+            "/etc/os-release": (
+                'PRETTY_NAME="Raspbian GNU/Linux 13 (trixie)"\n'
+                'ID=raspbian\n'
+                'ID_LIKE=debian\n'
+                'VERSION_ID="13"\n'
+                'VERSION_CODENAME=trixie\n'
+            ),
+        },
+        commands={
+            "uname -r": CommandResult("uname", 0, "6.12.20+rpt-rpi-v7l\narmv7l\nrpi4\n1000\n", ""),
+            "for cmd in apt-get": CommandResult("tools", 0, "apt-get\nufw\nsudo\n", ""),
+        },
+    )
+    info32 = detect_os(ex32)
+    assert info32.family == DistroFamily.DEBIAN
+    assert info32.version == "13"
+    assert info32.arch == "armv7l"
+    assert resolve_osv_ecosystem(info32.family, info32) == "Debian:13"

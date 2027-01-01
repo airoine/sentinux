@@ -35,14 +35,179 @@ CHASSIS_TYPES: dict[str, str] = {
 }
 
 
+def is_arm_arch(arch: str) -> bool:
+    """Return True if uname -m reports an ARM / AArch64 architecture."""
+    return (arch or "").strip().lower().startswith(("aarch64", "arm"))
+
+
+_KNOWN_SOC_NAMES: dict[str, str] = {
+    "brcm,bcm2712": "Broadcom BCM2712",
+    "brcm,bcm2711": "Broadcom BCM2711",
+    "brcm,bcm2837": "Broadcom BCM2837",
+    "brcm,bcm2836": "Broadcom BCM2836",
+    "brcm,bcm2835": "Broadcom BCM2835",
+    "rockchip,rk3588": "Rockchip RK3588",
+    "rockchip,rk3566": "Rockchip RK3566",
+    "rockchip,rk3399": "Rockchip RK3399",
+    "allwinner,sun50i-h616": "Allwinner H616",
+    "amlogic,g12b": "Amlogic G12B",
+}
+
+
+def parse_device_tree_info(model_raw: str, compatible_raw: str = "") -> dict[str, str]:
+    """Parse Linux ARM Device Tree `/proc/device-tree/model` and `compatible` metadata."""
+    model = model_raw.replace("\x00", " ").strip()
+    model = " ".join(model.split())
+
+    compat_tokens = [
+        tok.strip()
+        for tok in re.split(r"[\x00|\n]+", compatible_raw or "")
+        if tok.strip()
+    ]
+    soc = ""
+    for tok in reversed(compat_tokens):
+        low = tok.lower()
+        if low in _KNOWN_SOC_NAMES:
+            soc = _KNOWN_SOC_NAMES[low]
+            break
+    if not soc and compat_tokens:
+        soc = compat_tokens[-1]
+
+    low_model = model.lower()
+    vendor = ""
+    chassis = ""
+    if "raspberry pi" in low_model:
+        vendor = "Raspberry Pi"
+        chassis = "SBC / Raspberry Pi"
+    elif any(k in low_model for k in ("orange pi", "banana pi", "rock", "radxa", "odroid", "pine", "jetson", "beagle", "nanopi", "libre")):
+        vendor = model.split()[0]
+        chassis = "SBC ARM"
+    elif model:
+        chassis = "SBC / ARM"
+
+    return {
+        "vendor": vendor,
+        "model_name": model,
+        "board_name": soc,
+        "chassis_type": chassis,
+    }
+
+
+def parse_vcgencmd_bootloader_version(output: str) -> tuple[str, str]:
+    """Parse `vcgencmd bootloader_version` or `vcgencmd version` into `(version, date)`."""
+    lines = [ln.strip() for ln in output.splitlines() if ln.strip()]
+    if not lines:
+        return "", ""
+
+    date_str = ""
+    version_str = ""
+
+    # First line is typically date/timestamp: "2025/05/08 15:13:17" or "Oct 17 2024 15:42:01"
+    m_iso = re.match(r"^(\d{4}[/-]\d{2}[/-]\d{2})", lines[0])
+    m_mon = re.match(r"^([A-Z][a-z]{2}\s+\d{1,2}\s+\d{4})", lines[0])
+    if m_iso:
+        date_str = m_iso.group(1)
+    elif m_mon:
+        date_str = m_mon.group(1)
+
+    for ln in lines:
+        if ln.lower().startswith("version "):
+            rest = ln[len("version ") :].strip()
+            parts = rest.split()
+            if parts:
+                hash_short = parts[0][:12]
+                tags = " ".join(parts[1:])
+                version_str = f"{hash_short} {tags}".strip()
+            break
+
+    return version_str, date_str
+
+
+def parse_vcgencmd_temp(output: str) -> float | None:
+    """Parse `vcgencmd measure_temp` (e.g. `temp=48.2'C`) into Celsius float."""
+    m = re.search(r"temp\s*=\s*(-?\d+(?:\.\d+)?)", output or "", flags=re.IGNORECASE)
+    if not m:
+        return None
+    val = float(m.group(1))
+    return round(val, 1) if 10.0 <= val <= 115.0 else None
+
+
+def parse_arm_cpuinfo(content: str) -> dict[str, str]:
+    """Extract fallback CPU/board metadata and processor count from ARM `/proc/cpuinfo`."""
+    out: dict[str, str] = {}
+    proc_count = 0
+    for line in content.splitlines():
+        if ":" not in line:
+            continue
+        k, v = line.split(":", 1)
+        kl = k.strip().lower()
+        val = v.strip()
+        if kl == "processor":
+            proc_count += 1
+        elif kl in ("model name", "hardware", "model", "revision") and val and kl not in out:
+            out[kl] = val
+    if proc_count > 0:
+        out["processor_count"] = str(proc_count)
+    return out
+
+
+def parse_drm_gpu_devices(output: str) -> list[str]:
+    """Parse `/sys/class/drm/card*/device/uevent` blocks for non-PCI ARM GPUs (VideoCore, Mali, Adreno...)."""
+    gpus: list[str] = []
+    seen: set[str] = set()
+    blocks = output.split("---")
+    for block in blocks:
+        kv: dict[str, str] = {}
+        for line in block.splitlines():
+            if "=" in line:
+                k, v = line.split("=", 1)
+                kv[k.strip().upper()] = v.strip()
+        drv = kv.get("DRIVER", "").lower()
+        compat = kv.get("OF_COMPATIBLE_0", "")
+        low_c = compat.lower()
+        if not drv and not compat:
+            continue
+        if drv == "simple-framebuffer" or "simple-framebuffer" in low_c:
+            continue
+
+        label = ""
+        if drv in ("v3d", "vc4") or "brcm," in low_c and any(t in low_c for t in ("vc4", "vc5", "vc6", "v3d", "2712", "2711")):
+            if "2712" in low_c:
+                label = f"Broadcom VideoCore VII ({drv or 'v3d'})"
+            elif "2711" in low_c:
+                label = f"Broadcom VideoCore VI ({drv or 'v3d'})"
+            else:
+                label = f"Broadcom VideoCore ({drv or 'vc4'})"
+        elif drv in ("panfrost", "panthor", "lima") or "mali" in low_c:
+            label = f"ARM Mali ({drv or compat})"
+        elif drv == "msm" or "adreno" in low_c:
+            label = f"Qualcomm Adreno ({drv or compat})"
+        elif drv == "asahi":
+            label = "Apple Silicon GPU (asahi)"
+        elif drv == "tegra":
+            label = "NVIDIA Tegra GPU (tegra)"
+        elif drv or compat:
+            label = f"{compat} ({drv})" if (compat and drv) else (compat or drv)
+
+        if label and label not in seen:
+            seen.add(label)
+            gpus.append(label)
+    return gpus
+
+
 def parse_lscpu(output: str) -> dict[str, str]:
-    """Parse `LC_ALL=C lscpu` key: value lines."""
+    """Parse `LC_ALL=C lscpu` key: value lines (combining big.LITTLE ARM Model name lines)."""
     data: dict[str, str] = {}
     for line in output.splitlines():
         if ":" not in line:
             continue
         key, val = line.split(":", 1)
-        data[key.strip().lower()] = val.strip()
+        k = key.strip().lower()
+        v = val.strip()
+        if k == "model name" and k in data and v and v not in data[k]:
+            data[k] = f"{data[k]} + {v}"
+        elif k not in data:
+            data[k] = v
     return data
 
 
@@ -326,20 +491,88 @@ def collect_hardware_info(executor: CommandExecutor) -> HardwareInfo:
     info.bios_version = dmi.get("bios_version", "")
     info.bios_date = dmi.get("bios_date", "")
 
-    info.boot_mode = "UEFI" if executor.file_exists("/sys/firmware/efi") else "Legacy BIOS"
+    is_arm = is_arm_arch(info.arch)
+    has_dmi = bool(dmi)
+    has_dt = False
+    cpuinfo_cache: str | None = None
 
-    sb_res = executor.run(
-        "mokutil --sb-state 2>/dev/null || "
-        "(ls /sys/firmware/efi/efivars/SecureBoot-* >/dev/null 2>&1 && "
-        "od -An -t u1 -j 4 -N 1 /sys/firmware/efi/efivars/SecureBoot-* 2>/dev/null) || true"
-    )
-    sb_out = sb_res.stdout.strip().lower()
-    if "secureboot enabled" in sb_out or sb_out == "1":
-        info.secure_boot = "Activé"
-    elif "secureboot disabled" in sb_out or sb_out == "0":
-        info.secure_boot = "Désactivé"
+    # ARM / Raspberry Pi Device Tree fallback when SMBIOS/DMI is absent
+    if not has_dmi or is_arm:
+        dt_res = executor.run(
+            "if [ -r /proc/device-tree/model ]; then "
+            "tr '\\0' ' ' < /proc/device-tree/model 2>/dev/null; echo ''; "
+            "echo '---COMPAT---'; "
+            "tr '\\0' '|' < /proc/device-tree/compatible 2>/dev/null || true; "
+            "fi; true",
+            timeout=5,
+        )
+        if dt_res.ok and dt_res.stdout.strip():
+            has_dt = True
+            if "---COMPAT---" in dt_res.stdout:
+                dt_model_raw, dt_compat_raw = dt_res.stdout.split("---COMPAT---", 1)
+            else:
+                dt_model_raw, dt_compat_raw = dt_res.stdout, ""
+            dt_info = parse_device_tree_info(dt_model_raw, dt_compat_raw)
+            if not info.vendor:
+                info.vendor = dt_info["vendor"]
+            if not info.model_name:
+                info.model_name = dt_info["model_name"]
+            if not info.board_name:
+                info.board_name = dt_info["board_name"]
+            if not info.chassis_type:
+                info.chassis_type = dt_info["chassis_type"]
+
+    has_efi = executor.file_exists("/sys/firmware/efi")
+    has_vcgencmd: bool | None = None
+    if has_efi:
+        info.boot_mode = "UEFI"
+        sb_res = executor.run(
+            "mokutil --sb-state 2>/dev/null || "
+            "(ls /sys/firmware/efi/efivars/SecureBoot-* >/dev/null 2>&1 && "
+            "od -An -t u1 -j 4 -N 1 /sys/firmware/efi/efivars/SecureBoot-* 2>/dev/null) || true"
+        )
+        sb_out = sb_res.stdout.strip().lower()
+        if "secureboot enabled" in sb_out or sb_out == "1":
+            info.secure_boot = "Activé"
+        elif "secureboot disabled" in sb_out or sb_out == "0":
+            info.secure_boot = "Désactivé"
+        else:
+            info.secure_boot = "Inconnu / Non UEFI"
+    elif is_arm or has_dt:
+        has_vcgencmd = executor.command_exists("vcgencmd")
+        is_rpi = "raspberry pi" in (info.model_name or "").lower()
+        if has_vcgencmd:
+            fw_res = executor.run(
+                "vcgencmd bootloader_version 2>/dev/null || vcgencmd version 2>/dev/null || true",
+                timeout=5,
+            )
+            fw_ver, fw_date = parse_vcgencmd_bootloader_version(fw_res.stdout)
+            if not info.bios_vendor:
+                info.bios_vendor = "Raspberry Pi Firmware" if is_rpi else "ARM Firmware"
+            if fw_ver and not info.bios_version:
+                info.bios_version = fw_ver
+            if fw_date and not info.bios_date:
+                info.bios_date = fw_date
+            info.boot_mode = "Raspberry Pi EEPROM (ARM)" if is_rpi else "Device Tree (ARM)"
+        else:
+            info.boot_mode = "Device Tree (ARM)"
+            if not info.bios_vendor and is_rpi:
+                info.bios_vendor = "Raspberry Pi Firmware"
+        info.secure_boot = "Non applicable (ARM sans UEFI)"
     else:
-        info.secure_boot = "Inconnu / Non UEFI"
+        info.boot_mode = "Legacy BIOS"
+        sb_res = executor.run(
+            "mokutil --sb-state 2>/dev/null || "
+            "(ls /sys/firmware/efi/efivars/SecureBoot-* >/dev/null 2>&1 && "
+            "od -An -t u1 -j 4 -N 1 /sys/firmware/efi/efivars/SecureBoot-* 2>/dev/null) || true"
+        )
+        sb_out = sb_res.stdout.strip().lower()
+        if "secureboot enabled" in sb_out or sb_out == "1":
+            info.secure_boot = "Activé"
+        elif "secureboot disabled" in sb_out or sb_out == "0":
+            info.secure_boot = "Désactivé"
+        else:
+            info.secure_boot = "Inconnu / Non UEFI"
 
     tpm_ver = (executor.read_file("/sys/class/tpm/tpm0/tpm_version_major") or "").strip()
     if tpm_ver == "2":
@@ -389,13 +622,23 @@ def collect_hardware_info(executor: CommandExecutor) -> HardwareInfo:
             # scaling_cur_freq is in kHz (> 100000), /proc/cpuinfo is in MHz
             info.cpu_cur_mhz = round(val / 1000.0, 1) if val > 100000 else round(val, 1)
 
-    if not info.cpu_model:
-        cpuinfo = executor.read_file("/proc/cpuinfo") or ""
-        m_cpu = re.search(r"model name\s*:\s*(.+)", cpuinfo)
-        if m_cpu:
-            info.cpu_model = m_cpu.group(1).strip()
+    if not info.cpu_model or info.cpu_threads == 0 or (is_arm and not info.model_name):
+        cpuinfo_cache = executor.read_file("/proc/cpuinfo") or ""
+        arm_cpu = parse_arm_cpuinfo(cpuinfo_cache)
+        if not info.cpu_model:
+            info.cpu_model = arm_cpu.get("model name") or arm_cpu.get("hardware") or arm_cpu.get("model") or ""
+        if info.cpu_threads == 0 and arm_cpu.get("processor_count"):
+            info.cpu_threads = int(arm_cpu["processor_count"])
+            if info.cpu_cores == 0:
+                info.cpu_cores = info.cpu_threads
+        if is_arm and not info.model_name and arm_cpu.get("model"):
+            info.model_name = arm_cpu["model"]
+            if "raspberry pi" in info.model_name.lower() and not info.vendor:
+                info.vendor = "Raspberry Pi"
+                if not info.chassis_type:
+                    info.chassis_type = "SBC / Raspberry Pi"
 
-    # CPU temperature
+    # CPU temperature (thermal_zone* + Raspberry Pi vcgencmd fallback)
     temp_res = executor.run(
         "for z in /sys/class/thermal/thermal_zone*; do "
         "t=$(cat \"$z/type\" 2>/dev/null); v=$(cat \"$z/temp\" 2>/dev/null); "
@@ -413,11 +656,14 @@ def collect_hardware_info(executor: CommandExecutor) -> HardwareInfo:
         c_val = round(v / 1000.0, 1) if v > 200 else round(v, 1)
         if 10.0 <= c_val <= 115.0:
             temps.append(c_val)
-            if any(k in ztype.lower() for k in ("x86_pkg_temp", "coretemp", "k10temp", "cpu", "tctl")):
+            if any(k in ztype.lower() for k in ("x86_pkg_temp", "coretemp", "k10temp", "cpu", "tctl", "soc-thermal", "bcm2835")):
                 preferred_temp = c_val
     info.cpu_temp_c = preferred_temp if preferred_temp is not None else (max(temps) if temps else None)
+    if info.cpu_temp_c is None and (has_vcgencmd or (is_arm and executor.command_exists("vcgencmd"))):
+        vc_temp = executor.run("vcgencmd measure_temp 2>/dev/null || true", timeout=5)
+        info.cpu_temp_c = parse_vcgencmd_temp(vc_temp.stdout)
 
-    # 4. RAM & Swap (+ dmidecode detailed RAM specs if available/privileged)
+    # 4. RAM & Swap (+ dmidecode detailed RAM specs on SMBIOS systems)
     mem_raw = executor.read_file("/proc/meminfo") or ""
     mem = parse_meminfo(mem_raw)
     total_kb = mem.get("MemTotal", 0)
@@ -434,20 +680,25 @@ def collect_hardware_info(executor: CommandExecutor) -> HardwareInfo:
         info.swap_total_gb = round(swap_total_kb / (1024**2), 2)
         info.swap_used_gb = round(max(0, swap_total_kb - swap_free_kb) / (1024**2), 2)
 
-    dmi_mem_res = executor.run(
-        "command -v dmidecode >/dev/null 2>&1 && LC_ALL=C dmidecode -t memory || true"
-    )
-    if dmi_mem_res.ok and "Memory Device" in dmi_mem_res.stdout:
-        modules = parse_dmidecode_memory(dmi_mem_res.stdout)
-        info.ram_modules = modules
-        types = sorted({m.memory_type for m in modules if m.memory_type})
-        speeds = sorted({m.speed_mts for m in modules if m.speed_mts})
-        info.ram_type = " / ".join(types)
-        info.ram_speed = " / ".join(speeds)
-    else:
+    if is_arm and not has_dmi:
         info.ram_details_note = (
-            "Détails matériels RAM (DDR4/DDR5, MT/s, barrettes) accessibles avec privilèges sudo (dmidecode)."
+            "Mémoire soudée (SoC ARM / Device Tree — pas de table SMBIOS/dmidecode)."
         )
+    else:
+        dmi_mem_res = executor.run(
+            "command -v dmidecode >/dev/null 2>&1 && LC_ALL=C dmidecode -t memory || true"
+        )
+        if dmi_mem_res.ok and "Memory Device" in dmi_mem_res.stdout:
+            modules = parse_dmidecode_memory(dmi_mem_res.stdout)
+            info.ram_modules = modules
+            types = sorted({m.memory_type for m in modules if m.memory_type})
+            speeds = sorted({m.speed_mts for m in modules if m.speed_mts})
+            info.ram_type = " / ".join(types)
+            info.ram_speed = " / ".join(speeds)
+        else:
+            info.ram_details_note = (
+                "Détails matériels RAM (DDR4/DDR5, MT/s, barrettes) accessibles avec privilèges sudo (dmidecode)."
+            )
 
     # 5. Disks & Mounted Filesystems
     lsblk_res = executor.run(
@@ -462,13 +713,21 @@ def collect_hardware_info(executor: CommandExecutor) -> HardwareInfo:
     if df_res.ok and df_res.stdout.strip():
         info.mounts = parse_df_mounts(df_res.stdout)
 
-    # 6. GPUs (lspci)
+    # 6. GPUs (lspci, with DRM Device Tree fallback for ARM SoCs like Raspberry Pi VideoCore / Mali)
     gpu_res = executor.run("LC_ALL=C lspci 2>/dev/null | grep -iE 'vga|3d|display' || true")
     gpus: list[str] = []
     for line in gpu_res.stdout.splitlines():
         parts = line.split(":", 2)
         if len(parts) == 3:
             gpus.append(parts[2].strip())
+    if not gpus and (is_arm or has_dt):
+        drm_res = executor.run(
+            "for d in /sys/class/drm/card*/device/uevent; do "
+            "[ -r \"$d\" ] && { echo '---'; cat \"$d\"; }; done 2>/dev/null || true",
+            timeout=5,
+        )
+        if drm_res.ok and drm_res.stdout.strip():
+            gpus = parse_drm_gpu_devices(drm_res.stdout)
     info.gpus = gpus
 
     # 7. Network Hardware Interfaces

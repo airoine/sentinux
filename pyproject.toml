@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "sentinux"
-version = "1.5.1"
+version = "1.5.2"
 description = "Auditeur et assistant de sécurité Linux (Ubuntu, Debian, Fedora) — CLI serveur & application bureau GTK4 avec IA locale ou API et bouclier anti-fuite."
 readme = "README.md"
 license = { file = "LICENSE" }

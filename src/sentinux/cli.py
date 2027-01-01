@@ -146,9 +146,32 @@ def _build_target(
     )
 
 
+def _format_machine_label(hw: HardwareInfo, *, include_parens_model: bool = False) -> str:
+    """Build a clean machine label without duplicating vendor prefixes (e.g. Raspberry Pi)."""
+    primary = hw.product_version or hw.model_name
+    if hw.vendor and primary and primary.lower().startswith(hw.vendor.lower()):
+        label = primary
+    elif include_parens_model:
+        label = " ".join(
+            x
+            for x in (
+                hw.vendor,
+                hw.product_version,
+                f"({hw.model_name})" if hw.model_name and hw.model_name != hw.product_version else "",
+            )
+            if x
+        )
+    else:
+        label = " ".join(x for x in (hw.vendor, primary) if x)
+    return label or hw.hostname
+
+
 def _render_hardware_details(hw: HardwareInfo, title_label: str) -> None:
-    """Render full PC/server hardware specifications (BIOS, CPU, RAM, disks, mounts, GPU, net, battery)."""
-    machine = " ".join(x for x in (hw.vendor, hw.product_version, f"({hw.model_name})" if hw.model_name else "") if x)
+    """Render full PC/server hardware specifications (BIOS/Firmware, CPU, RAM, disks, mounts, GPU, net, battery)."""
+    machine = _format_machine_label(hw, include_parens_model=True)
+    is_arm_fw = any(k in (hw.boot_mode or "").lower() for k in ("arm", "eeprom", "device tree"))
+    fw_label = "Firmware / Boot" if is_arm_fw else "BIOS / UEFI"
+    fw_date_part = f" (date : [cyan]{hw.bios_date}[/cyan])" if hw.bios_date else ("" if is_arm_fw else " (date : [cyan]?[/cyan])")
     cpu_freq: list[str] = []
     if hw.cpu_cur_mhz:
         cpu_freq.append(f"actuelle {hw.cpu_cur_mhz / 1000:.2f} GHz")
@@ -161,10 +184,11 @@ def _render_hardware_details(hw: HardwareInfo, title_label: str) -> None:
     )
     ram_extra = f" ({hw.ram_type} {hw.ram_speed})".strip() if (hw.ram_type or hw.ram_speed) else ""
 
+    board_lbl = f"{hw.board_vendor} {hw.board_name}".strip()
     lines = [
-        f"[bold]Machine :[/bold] {machine or hw.hostname}   [dim]{hw.chassis_type}[/dim]",
-        f"[bold]Carte mère :[/bold] {hw.board_vendor} {hw.board_name}".strip(),
-        f"[bold]BIOS / UEFI :[/bold] {hw.bios_vendor} [cyan]{hw.bios_version or '?'}[/cyan] (date : [cyan]{hw.bios_date or '?'}[/cyan]) | "
+        f"[bold]Machine :[/bold] {machine}   [dim]{hw.chassis_type}[/dim]",
+        f"[bold]{'SoC / Carte' if is_arm_fw else 'Carte mère'} :[/bold] {board_lbl or '?'}",
+        f"[bold]{fw_label} :[/bold] {hw.bios_vendor} [cyan]{hw.bios_version or '?'}[/cyan]{fw_date_part} | "
         f"{hw.boot_mode} | Secure Boot : {hw.secure_boot} | TPM : {hw.tpm_version}",
         f"[bold]Système :[/bold] {hw.os_name or '?'} | Noyau {hw.kernel} ({hw.arch}) | Uptime : {hw.uptime_human or '?'} | Charge : {hw.load_avg or '?'}",
         f"[bold]Date système :[/bold] {hw.system_time or '?'}"
@@ -526,11 +550,17 @@ def _render_report_summary(
     hw_line = ""
     if report.hardware:
         hw = report.hardware
-        machine = " ".join(x for x in (hw.vendor, hw.product_version or hw.model_name) if x)
+        machine = _format_machine_label(hw)
         speed = f"{hw.cpu_max_mhz / 1000:.2f} GHz" if hw.cpu_max_mhz else (f"{hw.cpu_cur_mhz / 1000:.2f} GHz" if hw.cpu_cur_mhz else "?")
         disks = ", ".join(f"{d.disk_type} {d.size_gb} Go" for d in hw.disks[:3]) or "?"
+        is_arm_fw = any(k in (hw.boot_mode or "").lower() for k in ("arm", "eeprom", "device tree"))
+        fw_tag = (
+            f"Firmware {hw.bios_version or hw.boot_mode}" + (f" ({hw.bios_date})" if hw.bios_date else "")
+            if is_arm_fw
+            else f"BIOS {hw.bios_version or '?'} ({hw.bios_date or '?'})"
+        )
         hw_line = (
-            f"\n[bold]Matériel :[/bold] {machine or hw.hostname} | BIOS {hw.bios_version or '?'} ({hw.bios_date or '?'}) | "
+            f"\n[bold]Matériel :[/bold] {machine} | {fw_tag} | "
             f"CPU {hw.cpu_cores}C/{hw.cpu_threads}T ({speed}) | RAM {hw.ram_total_gb} Go | {disks}"
         )
 

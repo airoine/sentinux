@@ -9,6 +9,7 @@ from sentinux.audit_service import export_report_markdown, load_report, run_full
 from sentinux.collectors.hardening import (
     parse_cpu_vulnerabilities,
     parse_fwupdmgr_updates,
+    parse_rpi_eeprom_update,
     run_hardening_collectors,
 )
 from sentinux.collectors.hygiene import collect_hygiene_and_persistence_findings
@@ -575,3 +576,59 @@ def test_osv_enrichment_separates_fixable_and_unfixed_cves(monkeypatch):
     assert "AAD CCM cipher" in by_cve["UBUNTU-CVE-2026-107495"].summary
     assert by_cve["UBUNTU-CVE-2026-40228"].severity == Severity.LOW
     assert by_cve["UBUNTU-CVE-2026-40228"].fix_available is False
+
+
+def test_arm_deep_hardening_avoids_x86_microcode_and_checks_rpi_eeprom():
+    eeprom_pending = (
+        "*** UPDATE AVAILABLE ***\n"
+        "BOOTLOADER: update available\n"
+        "   CURRENT: Thu  8 May 15:13:17 UTC 2025 (1746717197)\n"
+        "    LATEST: Wed 12 Nov 14:22:10 UTC 2025 (1762957330)\n"
+        "   RELEASE: default (/usr/lib/firmware/raspberrypi/bootloader-2712/default)\n"
+    )
+    assert parse_rpi_eeprom_update(eeprom_pending) is not None
+    assert "May" in (parse_rpi_eeprom_update(eeprom_pending) or "")
+    assert parse_rpi_eeprom_update("BOOTLOADER: up to date\n") is None
+
+    ran_cmds: list[str] = []
+
+    class CapturingFake(FakeExecutor):
+        def run(self, command: str, *, timeout: int = 30, use_sudo: bool = False) -> CommandResult:
+            ran_cmds.append(command)
+            return super().run(command, timeout=timeout, use_sudo=use_sudo)
+
+    ex = CapturingFake(
+        commands={
+            "/sys/devices/system/cpu/vulnerabilities": CommandResult(
+                "grep", 0, "/sys/devices/system/cpu/vulnerabilities/spectre_v2:Vulnerable\n", ""
+            ),
+            "command -v rpi-eeprom-update": CommandResult("which", 0, "/usr/bin/rpi-eeprom-update\n", ""),
+            "LC_ALL=C rpi-eeprom-update": CommandResult("rpi-eeprom-update", 0, eeprom_pending, ""),
+        }
+    )
+    arm_os = OSInfo(
+        distro_id="debian",
+        distro_name="Debian GNU/Linux 13 (trixie)",
+        version="13",
+        family=DistroFamily.DEBIAN,
+        arch="aarch64",
+        package_manager="apt",
+    )
+    findings = run_hardening_collectors(ex, arm_os, deep_scan=True)
+    by_id = {f.id: f for f in findings}
+
+    assert "deep-cpu-hw-vulnerabilities" in by_id
+    cpu_rem = by_id["deep-cpu-hw-vulnerabilities"].remediation
+    assert cpu_rem is not None
+    joined_cpu = " ".join(cpu_rem.commands)
+    assert "intel-microcode" not in joined_cpu
+    assert "amd64-microcode" not in joined_cpu
+    assert "apt-get upgrade" in joined_cpu
+
+    assert "deep-rpi-eeprom-updates" in by_id
+    rpi_f = by_id["deep-rpi-eeprom-updates"]
+    assert rpi_f.remediation is not None
+    assert rpi_f.remediation.commands == ["rpi-eeprom-update -a"]
+    # Audit probe itself must remain strictly read-only (never pass -a during audit)
+    eeprom_probes = [c for c in ran_cmds if "rpi-eeprom-update" in c and "command -v" not in c]
+    assert eeprom_probes and all(" -a" not in c for c in eeprom_probes)

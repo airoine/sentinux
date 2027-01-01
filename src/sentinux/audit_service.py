@@ -133,7 +133,13 @@ def export_report_markdown(report: AuditReport) -> str:
 
     if report.hardware:
         hw = report.hardware
-        machine_lbl = " ".join(x for x in (hw.vendor, hw.product_version or hw.model_name) if x) or hw.hostname
+        primary_hw = hw.product_version or hw.model_name
+        if hw.vendor and primary_hw and primary_hw.lower().startswith(hw.vendor.lower()):
+            machine_lbl = primary_hw
+        else:
+            machine_lbl = " ".join(x for x in (hw.vendor, primary_hw) if x) or hw.hostname
+        is_arm_fw = any(k in (hw.boot_mode or "").lower() for k in ("arm", "eeprom", "device tree"))
+        fw_heading = "Firmware / Boot" if is_arm_fw else "BIOS / UEFI"
         cpu_speed = f"{hw.cpu_max_mhz / 1000:.2f} GHz max" if hw.cpu_max_mhz else (
             f"{hw.cpu_cur_mhz / 1000:.2f} GHz" if hw.cpu_cur_mhz else "n/a"
         )
@@ -143,7 +149,7 @@ def export_report_markdown(report: AuditReport) -> str:
             [
                 "## Caractéristiques matérielles & BIOS",
                 f"- **Machine** : {machine_lbl} ({hw.chassis_type or 'Linux'})",
-                f"- **BIOS / UEFI** : `{hw.bios_vendor}` version `{hw.bios_version or '?'}` (date : `{hw.bios_date or '?'}`) — {hw.boot_mode} | Secure Boot : {hw.secure_boot} | TPM : {hw.tpm_version}",
+                f"- **{fw_heading}** : `{hw.bios_vendor or hw.boot_mode}` version `{hw.bios_version or '?'}` (date : `{hw.bios_date or '?'}`) — {hw.boot_mode} | Secure Boot : {hw.secure_boot} | TPM : {hw.tpm_version}",
                 f"- **Processeur** : {hw.cpu_model or '?'} ({hw.cpu_cores} cœurs / {hw.cpu_threads} threads, {cpu_speed})",
                 f"- **Mémoire RAM** : {hw.ram_total_gb} Go{ram_spec} (utilisée : {hw.ram_used_gb} Go / {hw.ram_percent}%)",
                 f"- **Disques** : {disk_summary}",

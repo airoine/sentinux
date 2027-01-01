@@ -989,12 +989,38 @@ def check_cpu_vulnerabilities(executor: CommandExecutor, os_info: OSInfo) -> lis
 
     names = [name for name, _ in hits]
     evidence = "\n".join(f"{name}: {st}" for name, st in hits[:20])
-    if os_info.package_manager == "apt":
-        remed_cmds = ["apt-get update", "DEBIAN_FRONTEND=noninteractive apt-get install -y intel-microcode amd64-microcode"]
-    elif os_info.package_manager == "dnf":
-        remed_cmds = ["dnf upgrade -y microcode_ctl linux-firmware"]
+    is_arm = (os_info.arch or "").strip().lower().startswith(("aarch64", "arm"))
+    if is_arm:
+        if os_info.package_manager == "apt":
+            remed_cmds = ["apt-get update", "DEBIAN_FRONTEND=noninteractive apt-get upgrade -y"]
+        elif os_info.package_manager == "dnf":
+            remed_cmds = ["dnf upgrade -y kernel linux-firmware"]
+        else:
+            remed_cmds = []
+        remed_title = "Mettre à jour le noyau Linux et le firmware ARM"
+        remed_desc = (
+            "Met à jour le noyau et les paquets firmware ARM distribués par l'OS "
+            "(redémarrage requis ; les paquets intel/amd64-microcode ne s'appliquent pas sur ARM)."
+        )
+        expl = (
+            "Les failles matérielles CPU sur ARM (Spectre, etc.) nécessitent un noyau Linux "
+            "et un firmware ARM/bootloader à jour avec les mitigations noyau actives."
+        )
+        rec_txt = "Mettez à jour le noyau Linux et le firmware de la carte ARM (ex. `rpi-eeprom-update` sur Raspberry Pi)."
     else:
-        remed_cmds = []
+        if os_info.package_manager == "apt":
+            remed_cmds = ["apt-get update", "DEBIAN_FRONTEND=noninteractive apt-get install -y intel-microcode amd64-microcode"]
+        elif os_info.package_manager == "dnf":
+            remed_cmds = ["dnf upgrade -y microcode_ctl linux-firmware"]
+        else:
+            remed_cmds = []
+        remed_title = "Installer/mettre à jour les paquets de microcode CPU"
+        remed_desc = "Met à jour les microcodes CPU distribués par la distribution (redémarrage requis)."
+        expl = (
+            "Les failles matérielles CPU (Spectre, MDS, Retbleed, Downfall, etc.) nécessitent des microcodes "
+            "processeur à jour, un BIOS/UEFI récent et des mitigations noyau actives."
+        )
+        rec_txt = "Mettez à jour le microcode CPU, le noyau Linux et le BIOS/UEFI du constructeur."
 
     return [
         Finding(
@@ -1004,20 +1030,17 @@ def check_cpu_vulnerabilities(executor: CommandExecutor, os_info: OSInfo) -> lis
             title=f"{len(hits)} vulnérabilité(s) matérielle(s) CPU non mitigée(s) ({', '.join(names[:4])})",
             summary=f"Le noyau Linux signale un état Vulnerable pour : {', '.join(names[:8])}.",
             evidence=evidence,
-            explanation=(
-                "Les failles matérielles CPU (Spectre, MDS, Retbleed, Downfall, etc.) nécessitent des microcodes "
-                "processeur à jour, un BIOS/UEFI récent et des mitigations noyau actives."
-            ),
-            recommendation="Mettez à jour le microcode CPU, le noyau Linux et le BIOS/UEFI du constructeur.",
+            explanation=expl,
+            recommendation=rec_txt,
             remediation=RemediationAction(
                 id="fix-cpu-microcode",
-                title="Installer/mettre à jour les paquets de microcode CPU",
-                description="Met à jour les microcodes CPU distribués par la distribution (redémarrage requis).",
+                title=remed_title,
+                description=remed_desc,
                 commands=remed_cmds,
                 files_affected=[],
                 risk_level=RiskLevel.MEDIUM,
                 requires_root=True,
-                crash_warning="Le nouveau microcode ne prend effet qu'après redémarrage complet de la machine.",
+                crash_warning="Les nouvelles mitigations noyau/firmware ne prennent effet qu'après redémarrage complet de la machine.",
             )
             if remed_cmds
             else None,
@@ -1044,39 +1067,90 @@ def parse_fwupdmgr_updates(output: str) -> list[str]:
     return updates
 
 
+def parse_rpi_eeprom_update(output: str) -> str | None:
+    """Parse read-only `rpi-eeprom-update` status and return update summary if an EEPROM update is pending."""
+    low = (output or "").lower()
+    if "update available" not in low:
+        return None
+    current = ""
+    latest = ""
+    for line in output.splitlines():
+        s = line.strip()
+        if s.upper().startswith("CURRENT:"):
+            current = s.split(":", 1)[1].strip()
+        elif s.upper().startswith("LATEST:"):
+            latest = s.split(":", 1)[1].strip()
+    if current and latest:
+        return f"EEPROM bootloader : {current} -> {latest}"
+    return "Mise à jour bootloader EEPROM Raspberry Pi disponible"
+
+
 def check_firmware_updates(executor: CommandExecutor) -> list[Finding]:
-    """Deep-scan check: query LVFS/fwupd for pending BIOS/UEFI/NVMe/Thunderbolt firmware updates."""
-    if not executor.command_exists("fwupdmgr"):
-        return []
-    res = executor.run("fwupdmgr get-updates --no-unreported-check 2>/dev/null || true", timeout=20)
-    updates = parse_fwupdmgr_updates(res.stdout)
-    if not updates:
-        return []
-    return [
-        Finding(
-            id="deep-firmware-updates",
-            category="firmware",
-            severity=Severity.MEDIUM,
-            title=f"{len(updates)} mise(s) à jour firmware (BIOS/UEFI/matériel) disponible(s) via fwupd",
-            summary=updates[0],
-            evidence="\n".join(updates[:15]),
-            explanation=(
-                "Des mises à jour firmware officielles LVFS corrigent des failles bas niveau dans le BIOS/UEFI, "
-                "le contrôleur Thunderbolt, les SSD NVMe ou la puce TPM."
-            ),
-            recommendation="Vérifiez les notes de version puis appliquez les mises à jour avec `fwupdmgr update` (sur secteur).",
-            remediation=RemediationAction(
-                id="fix-fwupdmgr-update",
-                title="Appliquer les mises à jour firmware via fwupdmgr",
-                description="Déploie les mises à jour firmware détectées par fwupd (peut nécessiter un redémarrage).",
-                commands=["fwupdmgr refresh --force || true", "fwupdmgr update -y"],
-                files_affected=[],
-                risk_level=RiskLevel.HIGH,
-                requires_root=True,
-                crash_warning="Branchez impérativement le PC sur secteur avant toute mise à jour BIOS/UEFI et ne l'éteignez pas pendant le flash.",
-            ),
-        )
-    ]
+    """Deep-scan check: query LVFS/fwupd (x86/UEFI) and `rpi-eeprom-update` (Raspberry Pi) read-only."""
+    findings: list[Finding] = []
+
+    if executor.command_exists("fwupdmgr"):
+        res = executor.run("fwupdmgr get-updates --no-unreported-check 2>/dev/null || true", timeout=20)
+        updates = parse_fwupdmgr_updates(res.stdout)
+        if updates:
+            findings.append(
+                Finding(
+                    id="deep-firmware-updates",
+                    category="firmware",
+                    severity=Severity.MEDIUM,
+                    title=f"{len(updates)} mise(s) à jour firmware (BIOS/UEFI/matériel) disponible(s) via fwupd",
+                    summary=updates[0],
+                    evidence="\n".join(updates[:15]),
+                    explanation=(
+                        "Des mises à jour firmware officielles LVFS corrigent des failles bas niveau dans le BIOS/UEFI, "
+                        "le contrôleur Thunderbolt, les SSD NVMe ou la puce TPM."
+                    ),
+                    recommendation="Vérifiez les notes de version puis appliquez les mises à jour avec `fwupdmgr update` (sur secteur).",
+                    remediation=RemediationAction(
+                        id="fix-fwupdmgr-update",
+                        title="Appliquer les mises à jour firmware via fwupdmgr",
+                        description="Déploie les mises à jour firmware détectées par fwupd (peut nécessiter un redémarrage).",
+                        commands=["fwupdmgr refresh --force || true", "fwupdmgr update -y"],
+                        files_affected=[],
+                        risk_level=RiskLevel.HIGH,
+                        requires_root=True,
+                        crash_warning="Branchez impérativement le PC sur secteur avant toute mise à jour BIOS/UEFI et ne l'éteignez pas pendant le flash.",
+                    ),
+                )
+            )
+
+    if executor.command_exists("rpi-eeprom-update"):
+        # Strictly read-only status probe (NEVER pass -a during audit)
+        rpi_res = executor.run("LC_ALL=C rpi-eeprom-update 2>/dev/null || true", timeout=15)
+        rpi_summary = parse_rpi_eeprom_update(rpi_res.stdout)
+        if rpi_summary:
+            findings.append(
+                Finding(
+                    id="deep-rpi-eeprom-updates",
+                    category="firmware",
+                    severity=Severity.MEDIUM,
+                    title="Mise à jour firmware bootloader EEPROM Raspberry Pi disponible",
+                    summary=rpi_summary,
+                    evidence="\n".join(ln.strip() for ln in rpi_res.stdout.splitlines()[:12] if ln.strip()),
+                    explanation=(
+                        "Le bootloader EEPROM des Raspberry Pi 4/5 reçoit régulièrement des correctifs "
+                        "de sécurité, stabilité USB/NVMe et gestion d'alimentation."
+                    ),
+                    recommendation="Appliquez la mise à jour avec `sudo rpi-eeprom-update -a` puis redémarrez le Raspberry Pi.",
+                    remediation=RemediationAction(
+                        id="fix-rpi-eeprom-update",
+                        title="Mettre à jour le bootloader EEPROM Raspberry Pi",
+                        description="Programme la mise à jour EEPROM officielle au prochain redémarrage.",
+                        commands=["rpi-eeprom-update -a"],
+                        files_affected=[],
+                        risk_level=RiskLevel.HIGH,
+                        requires_root=True,
+                        crash_warning="Assurez-vous que l'alimentation du Raspberry Pi est stable avant le redémarrage qui flashera l'EEPROM.",
+                    ),
+                )
+            )
+
+    return findings
 
 
 def check_world_writable_system_files(executor: CommandExecutor) -> list[Finding]:

@@ -744,9 +744,12 @@ class SentinuxWindow(Gtk.ApplicationWindow):
         bios_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         bios_card.add_css_class("card")
         bios_card.append(make_label(t("hw_card_bios"), css_classes=["card-title"]))
-        machine_full = " ".join(
-            x for x in (hw.vendor, hw.product_version, f"({hw.model_name})" if hw.model_name else "") if x
-        )
+        if hw.vendor and hw.model_name and hw.model_name.lower().startswith(hw.vendor.lower()):
+            machine_full = hw.model_name
+        else:
+            machine_full = " ".join(
+                x for x in (hw.vendor, hw.product_version, f"({hw.model_name})" if hw.model_name else "") if x
+            )
         bios_card.append(self._make_spec_row(t("hw_model"), machine_full or hw.hostname))
         if hw.chassis_type:
             bios_card.append(self._make_spec_row(t("hw_chassis"), hw.chassis_type))

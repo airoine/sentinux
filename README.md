@@ -62,7 +62,7 @@ Full guides and visual walkthroughs are available in the **[Sentinux GitHub Wiki
   - **System file integrity verification** (`dpkg --verify` on Ubuntu/Debian, `rpm -Va` on Fedora) to detect tampered system binaries and libraries while ignoring normal config file edits.
   - **Deep hardening & hardware probes**: CPU hardware vulnerability mitigations (`/sys/devices/system/cpu/vulnerabilities/*`), pending BIOS/UEFI/device firmware updates (`fwupdmgr`), world-writable system paths (`/etc`, `/usr/local`, `/opt`, `/var/www`), `fs.suid_dumpable`, `auditd` status, and extended SUID/SGID, `.env`/`.pem`/`.key`, and system persistence scans.
 - **Multi-Distro Hardening & CVE Auditing (Local & Agentless SSH)**:
-  - **Ubuntu / Debian**: `apt`, `dpkg`, `ufw`, `nftables`, `iptables`/`ip6tables`, `AppArmor`, `unattended-upgrades`.
+  - **Ubuntu / Debian / Raspberry Pi OS (x86_64, ARM64 `aarch64`, ARM32 `armv7l`)**: `apt`, `dpkg`, `ufw`, `nftables`, `iptables`/`ip6tables`, `AppArmor`, `unattended-upgrades`, Device Tree & `rpi-eeprom-update` firmware checks.
   - **Fedora**: `dnf`, `rpm`, `firewalld`, `nftables`, `iptables`/`ip6tables`, `SELinux`, `dnf-automatic`.
   - Checks SSH configuration, real inbound host firewall filtering (including Docker-only chain detection and IPv4-vs-IPv6 `ip6tables` gaps), MAC status, kernel `sysctl`, sensitive file permissions (`/etc/shadow`, `~/.ssh`), UID 0 accounts, `sudoers`, risky `systemd` services, and release-scoped **OSV.dev** CVEs (separating actionable CVEs with published distro patches from unfixed upstream-tracked advisories, and filtering uninstalled `config-files` packages).
 - **Docker / Podman & Desktop Sandbox Auditing (Flatpak / Snap)**:
@@ -76,7 +76,7 @@ Full guides and visual walkthroughs are available in the **[Sentinux GitHub Wiki
 - **Inbound & Outbound Network Analysis + Cleartext Leak Detection**:
   - Lists exposed vs. localhost-only listening ports, active connections mapped to process/PID and `/proc/<pid>/exe`, active DNS servers and observed DNS queries, and timed `tcpdump` capture (with automatic socket-polling fallback) scanning unencrypted traffic for leaked credentials, API keys, private keys, and Luhn credit card numbers (samples automatically redacted).
 - **Complete PC & Server Hardware Inventory**:
-  - BIOS/UEFI vendor, version & release date, Secure Boot, TPM, CPU model/cores/threads/frequencies/caches/virtualization/temperature, RAM + `dmidecode` DIMM modules, storage drives (NVMe SSD / SATA SSD / HDD / LUKS encryption), mounted partitions, GPUs, network interfaces, and battery health (`sentinux sysinfo` + dedicated desktop screen).
+  - BIOS/UEFI or ARM Device Tree / Raspberry Pi EEPROM firmware version & date, Secure Boot, TPM, CPU model/cores/threads/frequencies/caches/virtualization/temperature (`thermal_zone` + `vcgencmd`), RAM + `dmidecode` DIMM modules, storage drives (NVMe SSD / SATA SSD / eMMC & SD / HDD / LUKS encryption), mounted partitions, PCI & ARM DRM GPUs (VideoCore, Mali), network interfaces, and battery health (`sentinux sysinfo` + dedicated desktop screen).
 - **Pluggable Local or Cloud AI + Dynamic Model Discovery**:
   - **100% Local AI**: Ollama, `llama.cpp`, LM Studio, vLLM (OpenAI-compatible endpoints).
   - **Cloud APIs**: OpenAI, Anthropic (Claude), Google Gemini, Mistral AI, OpenRouter, or custom HTTP auth headers/schemes.
@@ -157,16 +157,16 @@ Grab the latest `.deb` or `.rpm` from **[GitHub Releases](https://github.com/air
 
 ```bash
 # Ubuntu / Debian Desktop (CLI + GTK 4 desktop app + menu icon)
-sudo apt install ./sentinux_1.5.1_all.deb
+sudo apt install ./sentinux_1.5.2_all.deb
 
 # Ubuntu / Debian Headless Server (CLI only, no GTK dependencies)
-sudo apt install --no-install-recommends ./sentinux_1.5.1_all.deb
+sudo apt install --no-install-recommends ./sentinux_1.5.2_all.deb
 
 # Fedora Workstation (CLI + GTK 4 desktop app + menu icon)
-sudo dnf install ./sentinux-1.5.1-1.*.noarch.rpm
+sudo dnf install ./sentinux-1.5.2-1.*.noarch.rpm
 
 # Fedora Server (CLI only)
-sudo dnf install --setopt=install_weak_deps=False ./sentinux-1.5.1-1.*.noarch.rpm
+sudo dnf install --setopt=install_weak_deps=False ./sentinux-1.5.2-1.*.noarch.rpm
 ```
 
 ### Option 3 — Build Locally from Source
@@ -177,12 +177,12 @@ cd sentinux
 
 # Debian / Ubuntu .deb
 ./packaging/build-deb.sh
-sudo apt install ./dist/sentinux_1.5.1_all.deb
+sudo apt install ./dist/sentinux_1.5.2_all.deb
 
 # Fedora .rpm
 sudo dnf install rpm-build desktop-file-utils python3-devel
 ./packaging/build-rpm.sh
-sudo dnf install ./dist/sentinux-1.5.1-1.*.noarch.rpm
+sudo dnf install ./dist/sentinux-1.5.2-1.*.noarch.rpm
 ```
 
 ### Option 4 — Universal Installer Script

@@ -4,6 +4,19 @@ All notable changes to **Sentinux** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.5.2] - 2027-01-01
+
+### Added
+- **Raspberry Pi OS (Debian 13 Trixie / Bookworm) & ARM (`aarch64` / `armv7l`) Support** *(Issue #2)*:
+  - **ARM / Device Tree Hardware Inventory (`collectors/hardware.py`)**: reads `/proc/device-tree/model` and `/proc/device-tree/compatible` (e.g. Raspberry Pi 5 / Broadcom BCM2712, Pi 4 / BCM2711, Orange Pi, Rockchip, ARM64 SBCs) when SMBIOS/DMI is absent, parses `vcgencmd bootloader_version` / `vcgencmd version` for Raspberry Pi firmware version & date, recognizes ARM thermal zones (`cpu-thermal`, `soc-thermal`, `bcm2835`) with `vcgencmd measure_temp` fallback, combines big.LITTLE `lscpu` CPU model names with `/proc/cpuinfo` fallback, detects non-PCI ARM GPUs via `/sys/class/drm/card*/device/uevent` (Broadcom VideoCore VI/VII, ARM Mali, Adreno, Apple Silicon), reports `Device Tree (ARM)` / `Raspberry Pi EEPROM (ARM)` accurately instead of `Legacy BIOS`, and skips x86 `dmidecode` / `mokutil` probes when SMBIOS/UEFI is unavailable.
+  - **Read-Only Raspberry Pi EEPROM Update Check (`collectors/hardening.py`)**: in Deep Scan mode (`--deep`), runs `rpi-eeprom-update` strictly read-only (never passing `-a`) alongside `fwupdmgr` to report pending Raspberry Pi 4/5 bootloader updates (`deep-rpi-eeprom-updates`).
+  - **Debian 13 Trixie & Raspberry Pi OS Coverage (`collectors/os_detect.py`, `collectors/packages.py`, `ci.yml`)**: adds `VERSION_CODENAME` fallback (`trixie` → `13`, `bookworm` → `12`, `forky` → `14`) when `VERSION_ID` is omitted, adds `raspi-firmware`, `rpi-eeprom`, `firmware-brcm80211`, and `libcurl4t64` to OSV priority packages, and adds **Python 3.13** (Debian 13 Trixie) to the GitHub Actions CI matrix.
+  - **Official GPG-Signed APT & DNF Repositories**: automated GitHub Pages repository publishing (`https://airoine.github.io/sentinux/`) supporting `all`, `amd64`, `arm64`, `armhf`, and `i386` for Ubuntu, Debian, Raspberry Pi OS, and Fedora.
+
+### Fixed
+- **ARM CPU Vulnerability Remediation (`collectors/hardening.py`)**: `check_cpu_vulnerabilities()` in Deep Scan no longer suggests x86-only `intel-microcode` / `amd64-microcode` packages on `aarch64` / `arm*` systems; it recommends Linux kernel and ARM firmware updates instead.
+- **Clean Hardware Labels on ARM (`cli.py`, `gui/app.py`, `audit_service.py`)**: avoids duplicating vendor prefixes (e.g. `Raspberry Pi 5 Model B Rev 1.0`) and labels ARM firmware cleanly in CLI summaries, `sentinux sysinfo`, Markdown exports, and GTK 4 Hardware view.
+
 ## [1.5.1] - 2027-01-01
 
 ### Fixed
