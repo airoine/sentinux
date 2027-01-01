@@ -4,15 +4,50 @@ on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build & publish (e.g. v1.5.1; defaults to latest v* tag)"
+        required: false
+        default: ""
 
 permissions:
   contents: write
 
 jobs:
-  test:
+  resolve-tag:
     runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.resolve.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: resolve
+        shell: bash
+        run: |
+          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
+            TAG="${{ inputs.tag }}"
+            if [[ -z "${TAG}" ]]; then
+              TAG="$(git tag --list 'v*' --sort=-v:refname | head -n 1)"
+            fi
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          if [[ -z "${TAG}" ]]; then
+            echo "Error: could not resolve release tag." >&2
+            exit 1
+          fi
+          echo "Resolved release tag: ${TAG}"
+          echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
+
+  test:
+    runs-on: ubuntu-latest
+    needs: resolve-tag
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve-tag.outputs.tag }}
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -24,9 +59,11 @@ jobs:
 
   build-deb:
     runs-on: ubuntu-latest
-    needs: test
+    needs: [resolve-tag, test]
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve-tag.outputs.tag }}
       - name: Build .deb package
         run: |
           sudo apt-get update
@@ -41,16 +78,52 @@ jobs:
 
   build-rpm:
     runs-on: ubuntu-latest
-    needs: test
+    needs: [resolve-tag, test]
     container:
       image: fedora:41
     steps:
       - uses: actions/checkout@v4
-      - name: Build Fedora .rpm package
+        with:
+          ref: ${{ needs.resolve-tag.outputs.tag }}
+      - name: Build & GPG-sign Fedora .rpm package
+        env:
+          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+          GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
         run: |
-          dnf install -y rpm-build desktop-file-utils python3-devel tar gzip
+          dnf install -y rpm-build rpm-sign gnupg2 desktop-file-utils python3-devel tar gzip
           chmod +x packaging/build-rpm.sh
           ./packaging/build-rpm.sh
+
+          if [[ -n "${GPG_PRIVATE_KEY:-}" ]]; then
+            TMP_GPG="$(mktemp -d)"
+            PASS_FILE="$(mktemp)"
+            trap 'rm -rf "${TMP_GPG}" "${PASS_FILE}" ~/.rpmmacros' EXIT
+            chmod 700 "${TMP_GPG}"
+            chmod 600 "${PASS_FILE}"
+            export GNUPGHOME="${TMP_GPG}"
+            echo "allow-loopback-pinentry" > "${GNUPGHOME}/gpg-agent.conf"
+            gpgconf --kill gpg-agent || true
+            printf '%s' "${GPG_PASSPHRASE:-}" > "${PASS_FILE}"
+
+            printf '%s\n' "${GPG_PRIVATE_KEY}" | gpg --batch --pinentry-mode loopback --passphrase-file "${PASS_FILE}" --import
+            GPG_FPR="$(gpg --list-secret-keys --with-colons | awk -F: '$1=="fpr"{print $10; exit}')"
+
+            cat > ~/.rpmmacros <<EOF
+          %_signature gpg
+          %_gpg_path ${GNUPGHOME}
+          %_gpg_name ${GPG_FPR}
+          %_gpg_digest_algo sha256
+          %_gpg_sign_cmd_extra_args --batch --pinentry-mode loopback --passphrase-file ${PASS_FILE}
+          EOF
+
+            rpm --eval "%__gpg_sign_cmd"
+            rpmsign --addsign dist/sentinux-*.rpm </dev/null
+            gpg --armor --export "${GPG_FPR}" > "${TMP_GPG}/sentinux.asc"
+            rpm --import "${TMP_GPG}/sentinux.asc"
+            rpm -Kv dist/sentinux-*.rpm
+          else
+            echo "::warning::GPG_PRIVATE_KEY secret not set — .rpm will not be GPG-signed."
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: rpm-package
@@ -58,9 +131,11 @@ jobs:
 
   publish-release:
     runs-on: ubuntu-latest
-    needs: [build-deb, build-rpm]
+    needs: [resolve-tag, build-deb, build-rpm]
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve-tag.outputs.tag }}
       - uses: actions/download-artifact@v4
         with:
           path: release-artifacts
@@ -71,12 +146,109 @@ jobs:
       - name: Upload packages to GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.resolve-tag.outputs.tag }}
         run: |
-          TAG="${GITHUB_REF_NAME}"
           if gh release view "${TAG}" >/dev/null 2>&1; then
             gh release upload "${TAG}" release-artifacts/* --clobber
           else
             gh release create "${TAG}" release-artifacts/* \
               --title "Sentinux ${TAG}" \
               --generate-notes
+          fi
+
+  publish-repos:
+    runs-on: ubuntu-latest
+    needs: [resolve-tag, build-deb, build-rpm]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-artifacts
+          merge-multiple: true
+      - name: Build, GPG-sign & publish APT + RPM repositories to gh-pages
+        env:
+          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+          GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+          REPO_BASE_URL: https://airoine.github.io/sentinux
+          TAG: ${{ needs.resolve-tag.outputs.tag }}
+        run: |
+          if [[ -z "${GPG_PRIVATE_KEY:-}" ]]; then
+            echo "::warning::GPG_PRIVATE_KEY secret not configured — skipping APT/RPM repository publishing."
+            exit 0
+          fi
+
+          sudo apt-get update
+          sudo apt-get install -y apt-utils dpkg-dev createrepo-c gnupg
+
+          TMP_GPG="$(mktemp -d)"
+          PASS_FILE="$(mktemp)"
+          SITE_DIR="$(mktemp -d)"
+          trap 'rm -rf "${TMP_GPG}" "${PASS_FILE}" "${SITE_DIR}"' EXIT
+          chmod 700 "${TMP_GPG}"
+          chmod 600 "${PASS_FILE}"
+          export GNUPGHOME="${TMP_GPG}"
+          echo "allow-loopback-pinentry" > "${GNUPGHOME}/gpg-agent.conf"
+          gpgconf --kill gpg-agent || true
+          printf '%s' "${GPG_PASSPHRASE:-}" > "${PASS_FILE}"
+
+          printf '%s\n' "${GPG_PRIVATE_KEY}" | gpg --batch --pinentry-mode loopback --passphrase-file "${PASS_FILE}" --import
+
+          GPG_FPR="$(gpg --list-secret-keys --with-colons | awk -F: '$1=="fpr"{print $10; exit}')"
+          GPG_UID="$(gpg --list-keys --with-colons "${GPG_FPR}" | awk -F: '$1=="uid"{print $10; exit}')"
+          GPG_EXP_TS="$(gpg --list-keys --with-colons "${GPG_FPR}" | awk -F: '$1=="pub"{print $7; exit}')"
+          GPG_EXPIRES=""
+          if [[ -n "${GPG_EXP_TS}" ]]; then
+            GPG_EXPIRES="$(date -u -d "@${GPG_EXP_TS}" +%Y-%m-%d)"
+          fi
+          echo "Signing repositories with GPG key ${GPG_FPR} (${GPG_UID}, expires: ${GPG_EXPIRES:-never})"
+
+          # Clone existing gh-pages branch to retain previous package versions, or create an orphan branch
+          REMOTE_URL="https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${GITHUB_REPOSITORY}.git"
+          if git ls-remote --exit-code --heads "${REMOTE_URL}" gh-pages >/dev/null 2>&1; then
+            git clone --depth 1 --branch gh-pages "${REMOTE_URL}" "${SITE_DIR}"
+          else
+            git init "${SITE_DIR}"
+            git -C "${SITE_DIR}" checkout -b gh-pages
+            git -C "${SITE_DIR}" remote add origin "${REMOTE_URL}"
+          fi
+
+          # Export public GPG key in both binary (.gpg for APT) and ASCII-armored (.asc for DNF) formats
+          gpg --export "${GPG_FPR}" > "${SITE_DIR}/sentinux.gpg"
+          gpg --armor --export "${GPG_FPR}" > "${SITE_DIR}/sentinux.asc"
+
+          chmod +x packaging/build-apt-repo.sh packaging/build-rpm-repo.sh packaging/render-repo-index.py
+
+          SITE_DIR="${SITE_DIR}" \
+          DEB_DIR="${PWD}/release-artifacts" \
+          GPG_KEY_ID="${GPG_FPR}" \
+          GPG_PASSPHRASE_FILE="${PASS_FILE}" \
+          REPO_BASE_URL="${REPO_BASE_URL}" \
+            ./packaging/build-apt-repo.sh
+
+          SITE_DIR="${SITE_DIR}" \
+          RPM_DIR="${PWD}/release-artifacts" \
+          GPG_KEY_ID="${GPG_FPR}" \
+          GPG_PASSPHRASE_FILE="${PASS_FILE}" \
+          REPO_BASE_URL="${REPO_BASE_URL}" \
+            ./packaging/build-rpm-repo.sh
+
+          REPO_BASE_URL="${REPO_BASE_URL}" \
+          GPG_FINGERPRINT="${GPG_FPR}" \
+          GPG_UID="${GPG_UID}" \
+          GPG_EXPIRES="${GPG_EXPIRES}" \
+            ./packaging/render-repo-index.py "${SITE_DIR}"
+
+          # Cryptographically verify both APT and RPM repository signatures before pushing
+          gpgv --keyring "${SITE_DIR}/sentinux.gpg" "${SITE_DIR}/apt/dists/stable/Release.gpg" "${SITE_DIR}/apt/dists/stable/Release"
+          gpgv --keyring "${SITE_DIR}/sentinux.gpg" "${SITE_DIR}/apt/dists/stable/InRelease"
+          gpgv --keyring "${SITE_DIR}/sentinux.gpg" "${SITE_DIR}/rpm/repodata/repomd.xml.asc" "${SITE_DIR}/rpm/repodata/repomd.xml"
+
+          git -C "${SITE_DIR}" config user.name "github-actions[bot]"
+          git -C "${SITE_DIR}" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git -C "${SITE_DIR}" add -A
+          if git -C "${SITE_DIR}" diff --cached --quiet; then
+            echo "No repository changes to publish."
+          else
+            git -C "${SITE_DIR}" commit -m "Publish APT & RPM repositories for Sentinux ${TAG}"
+            git -C "${SITE_DIR}" push origin gh-pages
           fi

@@ -118,7 +118,40 @@ Full guides and visual walkthroughs are available in the **[Sentinux GitHub Wiki
 
 ## Installation
 
-### Option 1 — Download Native Packages from GitHub Releases (Recommended)
+### Option 1 — Official APT & DNF Repositories (Recommended — Automatic Updates)
+
+Add the GPG-signed Sentinux repository once and receive every new version automatically via `apt upgrade` or `dnf upgrade` (repository page & GPG fingerprint: **https://airoine.github.io/sentinux/**):
+
+#### Ubuntu / Debian / Linux Mint / Raspberry Pi OS (APT)
+
+```bash
+curl -fsSL https://airoine.github.io/sentinux/sentinux.gpg \
+  | sudo tee /usr/share/keyrings/sentinux-archive-keyring.gpg >/dev/null
+curl -fsSL https://airoine.github.io/sentinux/apt/sentinux.sources \
+  | sudo tee /etc/apt/sources.list.d/sentinux.sources >/dev/null
+sudo apt update
+
+# Desktop (CLI + GTK 4 desktop app + menu icon)
+sudo apt install sentinux
+
+# Headless Server (CLI only, no GTK dependencies)
+sudo apt install --no-install-recommends sentinux
+```
+
+#### Fedora (DNF)
+
+```bash
+sudo curl -fsSL https://airoine.github.io/sentinux/rpm/sentinux.repo \
+  -o /etc/yum.repos.d/sentinux.repo
+
+# Workstation (CLI + GTK 4 desktop app + menu icon)
+sudo dnf install sentinux
+
+# Headless Server (CLI only)
+sudo dnf install --setopt=install_weak_deps=False sentinux
+```
+
+### Option 2 — Download Standalone Packages from GitHub Releases
 
 Grab the latest `.deb` or `.rpm` from **[GitHub Releases](https://github.com/airoine/sentinux/releases)** (both packages and `SHA256SUMS.txt` are built automatically by GitHub Actions):
 
@@ -136,7 +169,7 @@ sudo dnf install ./sentinux-1.5.1-1.*.noarch.rpm
 sudo dnf install --setopt=install_weak_deps=False ./sentinux-1.5.1-1.*.noarch.rpm
 ```
 
-### Option 2 — Build Locally from Source
+### Option 3 — Build Locally from Source
 
 ```bash
 git clone https://github.com/airoine/sentinux.git
@@ -152,7 +185,7 @@ sudo dnf install rpm-build desktop-file-utils python3-devel
 sudo dnf install ./dist/sentinux-1.5.1-1.*.noarch.rpm
 ```
 
-### Option 3 — Universal Installer Script
+### Option 4 — Universal Installer Script
 
 ```bash
 sudo ./packaging/install.sh              # Desktop (CLI + GTK 4 + app launcher)
