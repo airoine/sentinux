@@ -692,3 +692,225 @@ def test_verify_sudo_access_fail_fast_aborts_audit_without_saving_bogus_report()
 
     # 5. use_sudo=False is a no-op
     verify_sudo_access(ex_bad_pw, TargetConfig(use_sudo=False))
+
+
+def test_deep_scan_enriches_more_than_80_osv_advisories_without_false_fixables(monkeypatch):
+    pkg_count = 120
+    dpkg_lines = "\n".join(f"installed\tpkg-{i:03d}\t1.0.0-1ubuntu1" for i in range(pkg_count)) + "\n"
+    fetched_ids: list[str] = []
+
+    class FakeResp:
+        def __init__(self, data: dict) -> None:
+            self._data = data
+
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict:
+            return self._data
+
+    class FakeOsvClient:
+        def __init__(self, *args, **kwargs) -> None:
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args) -> None:
+            return None
+
+        def post(self, url: str, json: dict):
+            results = []
+            for q in json["queries"]:
+                name = q["package"]["name"]
+                idx = name.split("-")[1]
+                results.append({"vulns": [{"id": f"UBUNTU-CVE-2026-{idx}"}]})
+            return FakeResp({"results": results})
+
+        def get(self, url: str):
+            vid = url.rsplit("/", 1)[-1]
+            fetched_ids.append(vid)
+            idx = vid.rsplit("-", 1)[-1]
+            return FakeResp(
+                {
+                    "id": vid,
+                    "details": f"Unfixed upstream tracking issue for pkg-{idx}.",
+                    "severity": [{"type": "Ubuntu", "score": "low"}],
+                    "affected": [
+                        {
+                            "package": {"name": f"pkg-{idx}", "ecosystem": "Ubuntu:24.04:LTS"},
+                            "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}]}],
+                        }
+                    ],
+                }
+            )
+
+    monkeypatch.setattr("sentinux.collectors.packages.httpx.Client", FakeOsvClient)
+
+    ex = FakeExecutor(
+        commands={
+            "dpkg-query -W": CommandResult("dpkg-query", 0, dpkg_lines, ""),
+            "apt list --upgradable": CommandResult("apt", 0, "Listing...\n", ""),
+        }
+    )
+    os_info = OSInfo(
+        distro_id="ubuntu",
+        distro_name="Ubuntu 24.04.5 LTS",
+        version="24.04",
+        family=DistroFamily.UBUNTU,
+        package_manager="apt",
+    )
+    stats: dict[str, int] = {}
+    findings, vulns, notes = collect_package_audit(
+        ex, os_info, include_cve_lookup=True, deep_scan=True, stats_out=stats
+    )
+    assert notes == []
+    assert len(fetched_ids) == pkg_count  # Deep scan must enrich > 80 advisories
+    assert len(vulns) == pkg_count
+    assert all(v.fix_available is False for v in vulns)
+    assert stats["cves_fixable"] == 0
+    assert stats["cves_unfixed"] == pkg_count
+    assert stats["cves_unenriched"] == 0
+
+    by_id = {f.id: f for f in findings}
+    assert "pkg-cve-matches" not in by_id
+    assert "pkg-cve-unfixed" in by_id
+    assert by_id["pkg-cve-unfixed"].severity == Severity.INFO
+    assert by_id["pkg-cve-unfixed"].remediation is None
+
+
+def test_unenriched_osv_overflow_never_flags_up_to_date_packages_as_fixable(monkeypatch):
+    from sentinux.diff_engine import compute_audit_diff
+    from sentinux.models import AuditReport
+
+    class FakeResp:
+        def __init__(self, data: dict) -> None:
+            self._data = data
+
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict:
+            return self._data
+
+    class PartialOsvClient:
+        def __init__(self, *args, **kwargs) -> None:
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args) -> None:
+            return None
+
+        def post(self, url: str, json: dict):
+            results = []
+            for q in json["queries"]:
+                name = q["package"]["name"]
+                if name == "curl":
+                    results.append({"vulns": [{"id": "UBUNTU-CVE-2026-0001"}]})
+                elif name == "hplip":
+                    results.append({"vulns": [{"id": "UBUNTU-CVE-2026-0002"}]})
+                elif name == "libssl3":
+                    results.append({"vulns": [{"id": "UBUNTU-CVE-2026-0003"}]})
+                else:
+                    results.append({"vulns": []})
+            return FakeResp({"results": results})
+
+        def get(self, url: str):
+            vid = url.rsplit("/", 1)[-1]
+            if vid == "UBUNTU-CVE-2026-0001":
+                return FakeResp(
+                    {
+                        "id": vid,
+                        "details": "Confirmed unfixed curl issue.",
+                        "severity": [{"type": "Ubuntu", "score": "low"}],
+                        "affected": [
+                            {
+                                "package": {"name": "curl", "ecosystem": "Ubuntu:24.04:LTS"},
+                                "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}]}],
+                            }
+                        ],
+                    }
+                )
+            # Simulate cap overflow / transient failure on the other two advisories
+            raise RuntimeError("transient osv detail timeout")
+
+    monkeypatch.setattr("sentinux.collectors.packages.httpx.Client", PartialOsvClient)
+
+    os_info = OSInfo(
+        distro_id="ubuntu",
+        distro_name="Ubuntu 24.04.5 LTS",
+        version="24.04",
+        family=DistroFamily.UBUNTU,
+        package_manager="apt",
+    )
+
+    # Case 1: apt list --upgradable is empty -> un-enriched hplip CVE (fix_available=None) MUST NOT trigger pkg-cve-matches
+    ex_uptodate = FakeExecutor(
+        commands={
+            "dpkg-query -W": CommandResult(
+                "dpkg-query",
+                0,
+                "installed\tcurl\t8.5.0-2ubuntu10.17\ninstalled\thplip\t3.23.12+dfsg0-0ubuntu5\n",
+                "",
+            ),
+            "apt list --upgradable": CommandResult("apt", 0, "Listing...\n", ""),
+        }
+    )
+    stats1: dict[str, int] = {}
+    findings1, vulns1, _ = collect_package_audit(
+        ex_uptodate, os_info, include_cve_lookup=True, deep_scan=True, stats_out=stats1
+    )
+    by_id1 = {f.id: f for f in findings1}
+    assert "pkg-cve-matches" not in by_id1
+    assert "pkg-cve-unfixed" in by_id1
+    assert by_id1["pkg-cve-unfixed"].severity == Severity.INFO
+    assert by_id1["pkg-cve-unfixed"].remediation is None
+    assert "correctif non vérifié" in by_id1["pkg-cve-unfixed"].evidence
+    assert stats1["cves_fixable"] == 0
+    assert stats1["cves_unfixed"] == 2
+    assert stats1["cves_unenriched"] == 1
+
+    # Diff engine must also ignore unverified overflow CVEs when enrichment ran
+    diff = compute_audit_diff(
+        AuditReport(report_id="curr", security_score=95, risk_grade="A", vulnerabilities=vulns1),
+        AuditReport(report_id="prev", security_score=95, risk_grade="A", vulnerabilities=[]),
+    )
+    assert diff.new_cves == []
+
+    # Case 2: libssl3 IS listed in apt list --upgradable -> STILL marked fix_available=True & actionable even without /v1/vulns detail
+    ex_upgradable = FakeExecutor(
+        commands={
+            "dpkg-query -W": CommandResult(
+                "dpkg-query",
+                0,
+                (
+                    "installed\tcurl\t8.5.0-2ubuntu10.17\n"
+                    "installed\thplip\t3.23.12+dfsg0-0ubuntu5\n"
+                    "installed\tlibssl3\t3.0.13-0ubuntu3.10\n"
+                ),
+                "",
+            ),
+            "apt list --upgradable": CommandResult(
+                "apt",
+                0,
+                "Listing...\nlibssl3/noble-security 3.0.13-0ubuntu3.18 amd64 [upgradable from: 3.0.13-0ubuntu3.10]\n",
+                "",
+            ),
+        }
+    )
+    stats2: dict[str, int] = {}
+    findings2, vulns2, _ = collect_package_audit(
+        ex_upgradable, os_info, include_cve_lookup=True, deep_scan=True, stats_out=stats2
+    )
+    by_id2 = {f.id: f for f in findings2}
+    assert "pkg-cve-matches" in by_id2
+    assert "libssl3" in by_id2["pkg-cve-matches"].remediation.commands[0]
+    assert "hplip" not in by_id2["pkg-cve-matches"].remediation.commands[0]
+    assert stats2["cves_fixable"] == 1
+    assert stats2["cves_unfixed"] == 2
+    by_cve2 = {v.cve_id: v for v in vulns2}
+    assert by_cve2["UBUNTU-CVE-2026-0003"].fix_available is True
+    assert by_cve2["UBUNTU-CVE-2026-0002"].fix_available is None
+    assert by_cve2["UBUNTU-CVE-2026-0001"].fix_available is False

@@ -18,6 +18,7 @@ from sentinux.config import get_reports_dir
 from sentinux.diff_engine import compute_audit_diff
 from sentinux.executors import create_executor
 from sentinux.executors.base import CommandExecutor, RecordingExecutor, verify_sudo_access
+from sentinux.i18n import t
 from sentinux.known_findings import (
     apply_known_findings,
     mark_finding_known,
@@ -258,10 +259,7 @@ def run_full_audit(
 ) -> AuditReport:
     """Orchestrate a complete security audit on a local or remote Linux machine."""
     if not options.risk_acknowledged:
-        raise ValueError(
-            "Consentement requis : l'utilisateur doit confirmer avoir pris connaissance "
-            "des risques système avant de lancer l'audit (risk_acknowledged=True)."
-        )
+        raise ValueError(t("err_risk_ack_required"))
 
     def _emit(step: str, pct: int) -> None:
         if progress_callback:
@@ -276,10 +274,10 @@ def run_full_audit(
 
     try:
         if target.use_sudo:
-            _emit("Vérification de l'authentification sudo...", 4)
+            _emit(t("prog_sudo_check"), 4)
             verify_sudo_access(raw_exec, target)
 
-        _emit("Détection du système Linux et des caractéristiques matérielles...", 10)
+        _emit(t("prog_os_hw"), 10)
         with recorder.phase("os_detect"):
             os_info = detect_os(recorder)
         with recorder.phase("hardware"):
@@ -292,33 +290,21 @@ def run_full_audit(
         pkg_stats: dict[str, int] = {}
 
         if not os_info.is_root and not target.use_sudo:
-            warnings.append(
-                "Audit exécuté sans privilèges root/sudo : certaines vérifications "
-                "(pare-feu, /etc/sudoers, capture tcpdump, processus d'autres utilisateurs) "
-                "peuvent être partielles."
-            )
+            warnings.append(t("warn_no_root"))
 
         if options.include_hardening:
-            step_lbl = (
-                "Analyse approfondie système (SSH, pare-feu, noyau, CPU, firmware, permissions, services)..."
-                if options.deep_scan
-                else "Analyse de la configuration système (SSH, pare-feu, noyau, permissions, services)..."
-            )
+            step_lbl = t("prog_hardening_deep") if options.deep_scan else t("prog_hardening_std")
             _emit(step_lbl, 24)
             with recorder.phase("hardening"):
                 findings.extend(run_hardening_collectors(recorder, os_info, deep_scan=options.deep_scan))
 
         if options.include_containers:
-            _emit("Audit des conteneurs Docker/Podman et sandboxes Flatpak/Snap...", 38)
+            _emit(t("prog_containers"), 38)
             with recorder.phase("containers"):
                 findings.extend(collect_container_and_sandbox_findings(recorder, os_info))
 
         if options.include_hygiene:
-            hyg_lbl = (
-                "Analyse approfondie hygiène poste/dev (clés SSH, .env/.pem/.key, persistance, SUID/SGID)..."
-                if options.deep_scan
-                else "Analyse hygiène poste/dev (clés SSH, secrets exposés, persistance, SUID)..."
-            )
+            hyg_lbl = t("prog_hygiene_deep") if options.deep_scan else t("prog_hygiene_std")
             _emit(hyg_lbl, 50)
             with recorder.phase("hygiene"):
                 findings.extend(
@@ -326,11 +312,7 @@ def run_full_audit(
                 )
 
         if options.include_packages:
-            pkg_lbl = (
-                "Audit approfondi des paquets (intégrité dpkg/rpm + 100 % des paquets sur OSV.dev)..."
-                if options.deep_scan
-                else "Analyse des paquets logiciels et des vulnérabilités CVE..."
-            )
+            pkg_lbl = t("prog_packages_deep") if options.deep_scan else t("prog_packages_std")
             _emit(pkg_lbl, 62)
             with recorder.phase("packages"):
                 pkg_findings, vulns, pkg_notes = collect_package_audit(
@@ -345,7 +327,7 @@ def run_full_audit(
             warnings.extend(pkg_notes)
 
         if options.include_network:
-            _emit("Analyse du trafic réseau entrant/sortant et recherche de fuites sensibles...", 76)
+            _emit(t("prog_network"), 76)
             with recorder.phase("network"):
                 network_result, net_findings = collect_network_audit(
                     recorder,
@@ -390,13 +372,13 @@ def run_full_audit(
             report.diff = compute_audit_diff(report, previous_report)
 
         if options.ask_ai:
-            _emit(f"Analyse intelligente via {ai_config.provider.value}...", 88)
+            _emit(t("prog_ai", provider=ai_config.provider.value), 88)
             report.ai_summary = analyze_report_with_ai(report, ai_config)
             report.scan_duration_seconds = round(time.perf_counter() - t_start, 2)
 
-        _emit("Sauvegarde du rapport...", 96)
+        _emit(t("prog_save"), 96)
         save_report(report)
-        _emit("Audit terminé.", 100)
+        _emit(t("prog_done"), 100)
         return report
     finally:
         if owned_executor:

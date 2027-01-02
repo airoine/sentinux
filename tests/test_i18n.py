@@ -65,3 +65,60 @@ def test_persisted_language_override_survives_cache_reset(monkeypatch):
     # Saved GUI preference wins over LANG
     assert get_active_language() == "es"
     assert t("btn_export_md") == "Exportar Markdown"
+
+
+def test_audit_progress_and_ai_status_messages_follow_active_language():
+    from sentinux.ai.provider import list_available_models, test_ai_connection
+    from sentinux.audit_service import run_full_audit
+    from sentinux.models import AIConfig, AIProviderType, AuditOptions, TargetConfig
+    from tests.conftest import FakeExecutor
+
+    set_active_language("en", persist=False)
+    ok, msg = test_ai_connection(AIConfig(provider=AIProviderType.NONE))
+    assert ok is True
+    assert "Offline mode" in msg
+    models, m_msg = list_available_models(AIConfig(provider=AIProviderType.OPENAI))
+    assert models == []
+    assert "Enter your openai API key" in m_msg
+
+    steps_en: list[str] = []
+    run_full_audit(
+        TargetConfig(),
+        AIConfig(provider=AIProviderType.NONE),
+        AuditOptions(
+            include_hardening=True,
+            include_containers=False,
+            include_hygiene=False,
+            include_packages=False,
+            include_cve_lookup=False,
+            include_network=False,
+            ask_ai=False,
+            risk_acknowledged=True,
+        ),
+        executor=FakeExecutor(files={"/etc/os-release": 'ID=ubuntu\nPRETTY_NAME="Ubuntu 24.04"\n'}),
+        progress_callback=lambda step, _pct: steps_en.append(step),
+    )
+    assert any("Analyzing system configuration" in s for s in steps_en)
+    assert any("Audit completed." in s for s in steps_en)
+    assert all("Analyse de la configuration" not in s for s in steps_en)
+
+    set_active_language("de", persist=False)
+    steps_de: list[str] = []
+    run_full_audit(
+        TargetConfig(),
+        AIConfig(provider=AIProviderType.NONE),
+        AuditOptions(
+            include_hardening=True,
+            include_containers=False,
+            include_hygiene=False,
+            include_packages=False,
+            include_cve_lookup=False,
+            include_network=False,
+            ask_ai=False,
+            risk_acknowledged=True,
+        ),
+        executor=FakeExecutor(files={"/etc/os-release": 'ID=ubuntu\nPRETTY_NAME="Ubuntu 24.04"\n'}),
+        progress_callback=lambda step, _pct: steps_de.append(step),
+    )
+    assert any("Systemkonfiguration wird analysiert" in s for s in steps_de)
+    assert any("Audit abgeschlossen." in s for s in steps_de)

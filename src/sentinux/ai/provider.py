@@ -10,6 +10,7 @@ import httpx
 
 from sentinux.ai.scrubber import AIPrivacyBlockError, verify_safe_for_ai
 from sentinux.config import DEFAULT_BASE_URLS, DEFAULT_MODELS, get_saved_ai_model
+from sentinux.i18n import t
 from sentinux.models import AIConfig, AIProviderType
 from sentinux.secrets_vault import (
     get_all_stored_secrets_for_redaction,
@@ -260,7 +261,7 @@ def list_available_models(config: AIConfig, *, timeout: float = 10.0) -> tuple[l
     """Discover available models dynamically, ordered newest released first (`models[0]`)."""
     provider = config.provider
     if provider == AIProviderType.NONE:
-        return [], "Mode hors-ligne sans IA."
+        return [], t("ai_offline_mode")
 
     base_url = (config.base_url or DEFAULT_BASE_URLS.get(provider, "")).rstrip("/")
     api_key = _resolve_api_key(config)
@@ -277,19 +278,19 @@ def list_available_models(config: AIConfig, *, timeout: float = 10.0) -> tuple[l
     if provider == AIProviderType.OLLAMA:
         models = list_ollama_models(base_url, timeout=timeout)
         if models:
-            return models, f"{len(models)} modèle(s) Ollama local détecté(s)."
-        return [], f"Aucun serveur Ollama joignable sur {base_url}."
+            return models, t("ai_models_ollama_found", count=len(models))
+        return [], t("ai_models_ollama_unreachable", url=base_url)
 
     if provider == AIProviderType.GEMINI:
         if not api_key:
-            return [], "Saisissez votre clé API Gemini (ou GEMINI_API_KEY) pour lister les modèles."
+            return [], t("ai_models_need_key", provider="Gemini")
         url = f"{base_url}/models"
         headers = {"x-goog-api-key": api_key, **config.extra_headers}
         try:
             with httpx.Client(timeout=timeout) as client:
                 resp = client.get(url, headers=headers)
                 if resp.status_code in (401, 403):
-                    return [], "Clé API Gemini refusée (401/403) — vérifiez votre clé."
+                    return [], t("ai_models_key_rejected", provider="Gemini")
                 resp.raise_for_status()
                 data = resp.json()
             raw_names: list[str] = []
@@ -303,13 +304,17 @@ def list_available_models(config: AIConfig, *, timeout: float = 10.0) -> tuple[l
                 if name:
                     raw_names.append(name)
             models = _sort_gemini_models_latest_first(raw_names)
-            return models, f"{len(models)} modèle(s) Gemini disponible(s)."
+            return models, t("ai_models_available", count=len(models), provider="Gemini")
         except Exception as exc:
-            return [], f"Erreur récupération modèles Gemini : {redact_secrets_from_text(str(exc), [api_key])}"
+            return [], t(
+                "ai_models_fetch_err",
+                provider="Gemini",
+                err=redact_secrets_from_text(str(exc), [api_key]),
+            )
 
     if provider == AIProviderType.ANTHROPIC:
         if not api_key:
-            return [], "Saisissez votre clé API Anthropic (ou ANTHROPIC_API_KEY) pour lister les modèles."
+            return [], t("ai_models_need_key", provider="Anthropic")
         url = f"{base_url}/models"
         headers = {
             "x-api-key": api_key,
@@ -320,25 +325,29 @@ def list_available_models(config: AIConfig, *, timeout: float = 10.0) -> tuple[l
             with httpx.Client(timeout=timeout) as client:
                 resp = client.get(url, headers=headers)
                 if resp.status_code in (401, 403):
-                    return [], "Clé API Anthropic refusée (401/403) — vérifiez votre clé."
+                    return [], t("ai_models_key_rejected", provider="Anthropic")
                 resp.raise_for_status()
                 data = resp.json()
             raw_items = [it for it in data.get("data", []) if isinstance(it, dict) and it.get("id")]
             models = _sort_anthropic_models_latest_first(raw_items)
-            return models, f"{len(models)} modèle(s) Anthropic disponible(s)."
+            return models, t("ai_models_available", count=len(models), provider="Anthropic")
         except Exception as exc:
-            return [], f"Erreur récupération modèles Anthropic : {redact_secrets_from_text(str(exc), [api_key])}"
+            return [], t(
+                "ai_models_fetch_err",
+                provider="Anthropic",
+                err=redact_secrets_from_text(str(exc), [api_key]),
+            )
 
     if provider in OPENAI_COMPAT_PROVIDERS:
         if not effective_cfg.is_local and not api_key and not config.extra_headers:
-            return [], f"Saisissez votre clé API {provider.value} pour récupérer les modèles disponibles."
+            return [], t("ai_models_need_key", provider=provider.value)
         url = f"{base_url}/models"
         headers = _build_auth_headers(effective_cfg)
         try:
             with httpx.Client(timeout=timeout) as client:
                 resp = client.get(url, headers=headers)
                 if resp.status_code in (401, 403):
-                    return [], f"Clé API {provider.value} refusée (401/403) — vérifiez votre clé."
+                    return [], t("ai_models_key_rejected", provider=provider.value)
                 resp.raise_for_status()
                 data = resp.json()
             raw_items = [it for it in data.get("data", []) if isinstance(it, dict) and it.get("id")]
@@ -348,11 +357,15 @@ def list_available_models(config: AIConfig, *, timeout: float = 10.0) -> tuple[l
                 models = _sort_generic_compat_models_latest_first(
                     raw_items, filter_chat=(provider != AIProviderType.CUSTOM)
                 )
-            return models, f"{len(models)} modèle(s) {provider.value} disponible(s)."
+            return models, t("ai_models_available", count=len(models), provider=provider.value)
         except Exception as exc:
-            return [], f"Erreur récupération modèles ({provider.value}) : {redact_secrets_from_text(str(exc), [api_key])}"
+            return [], t(
+                "ai_models_fetch_err",
+                provider=provider.value,
+                err=redact_secrets_from_text(str(exc), [api_key]),
+            )
 
-    return [], f"Fournisseur non supporté : {provider.value}"
+    return [], t("ai_provider_unsupported", provider=provider.value)
 
 
 def resolve_default_or_latest_model(config: AIConfig, *, timeout: float = 5.0) -> str:
@@ -388,7 +401,7 @@ class AIClient:
         """Send a system + user prompt to the configured AI provider and return response text."""
         provider = self.config.provider
         if provider == AIProviderType.NONE:
-            raise AIProviderError("Aucun fournisseur IA configuré (provider=none).")
+            raise AIProviderError(t("ai_err_no_provider"))
 
         # Resolve API key in memory only (explicit -> OS keyring/encrypted vault -> env)
         if not self.config.api_key:
@@ -400,7 +413,7 @@ class AIClient:
                 protected.append(self.config.api_key)
             safe, block_reason = verify_safe_for_ai(user_prompt, extra_secrets=protected)
             if not safe:
-                raise AIPrivacyBlockError(block_reason or "Secret détecté avant envoi vers l'IA cloud.")
+                raise AIPrivacyBlockError(block_reason or t("ai_err_privacy_block"))
 
         model = self.config.model or DEFAULT_MODELS.get(provider, "")
         base_url = (self.config.base_url or DEFAULT_BASE_URLS.get(provider, "")).rstrip("/")
@@ -414,7 +427,7 @@ class AIClient:
         if provider == AIProviderType.GEMINI:
             return self._call_gemini(base_url, model, system_prompt, user_prompt)
 
-        raise AIProviderError(f"Fournisseur IA non supporté : {provider}")
+        raise AIProviderError(t("ai_provider_unsupported", provider=provider))
 
     def _call_ollama(self, base_url: str, model: str, system_prompt: str, user_prompt: str) -> str:
         url = f"{base_url}/api/chat"
@@ -436,15 +449,15 @@ class AIClient:
                 return str(data.get("message", {}).get("content", "")).strip()
         except Exception as exc:
             safe_err = redact_secrets_from_text(str(exc), [self.config.api_key])
-            raise AIProviderError(f"Erreur Ollama ({url}, modèle={model}) : {safe_err}") from exc
+            raise AIProviderError(
+                t("ai_err_call_failed", provider="Ollama", target=url, model=model, err=safe_err)
+            ) from exc
 
     def _call_openai_compat(
         self, base_url: str, model: str, system_prompt: str, user_prompt: str
     ) -> str:
         if not self.config.is_local and not self.config.api_key and not self.config.extra_headers:
-            raise AIProviderError(
-                f"Clé API ou en-tête d'authentification requis pour {self.config.provider.value}."
-            )
+            raise AIProviderError(t("ai_err_missing_key", provider=self.config.provider.value))
         url = f"{base_url}/chat/completions"
         payload: dict[str, Any] = {
             "model": model,
@@ -462,19 +475,21 @@ class AIClient:
                 data = resp.json()
                 choices = data.get("choices", [])
                 if not choices:
-                    raise AIProviderError("Réponse vide du fournisseur OpenAI-compatible.")
+                    raise AIProviderError(t("ai_err_empty_reply", provider=self.config.provider.value))
                 return str(choices[0]["message"]["content"]).strip()
         except AIProviderError:
             raise
         except Exception as exc:
             safe_err = redact_secrets_from_text(str(exc), [self.config.api_key])
-            raise AIProviderError(f"Erreur API ({url}, modèle={model}) : {safe_err}") from exc
+            raise AIProviderError(
+                t("ai_err_call_failed", provider="API", target=url, model=model, err=safe_err)
+            ) from exc
 
     def _call_anthropic(
         self, base_url: str, model: str, system_prompt: str, user_prompt: str
     ) -> str:
         if not self.config.api_key:
-            raise AIProviderError("Clé API Anthropic manquante (ANTHROPIC_API_KEY).")
+            raise AIProviderError(t("ai_err_missing_key", provider="Anthropic (ANTHROPIC_API_KEY)"))
         url = f"{base_url}/messages"
         headers = {
             "Content-Type": "application/json",
@@ -499,13 +514,15 @@ class AIClient:
                 return "\n".join(texts).strip()
         except Exception as exc:
             safe_err = redact_secrets_from_text(str(exc), [self.config.api_key])
-            raise AIProviderError(f"Erreur Anthropic ({model}) : {safe_err}") from exc
+            raise AIProviderError(
+                t("ai_err_call_failed", provider="Anthropic", target=url, model=model, err=safe_err)
+            ) from exc
 
     def _call_gemini(
         self, base_url: str, model: str, system_prompt: str, user_prompt: str
     ) -> str:
         if not self.config.api_key:
-            raise AIProviderError("Clé API Gemini manquante (GEMINI_API_KEY).")
+            raise AIProviderError(t("ai_err_missing_key", provider="Gemini (GEMINI_API_KEY)"))
         url = f"{base_url}/models/{model}:generateContent"
         headers = {
             "Content-Type": "application/json",
@@ -524,26 +541,28 @@ class AIClient:
                 data = resp.json()
                 candidates = data.get("candidates", [])
                 if not candidates:
-                    raise AIProviderError("Réponse vide de Gemini.")
+                    raise AIProviderError(t("ai_err_empty_reply", provider="Gemini"))
                 parts = candidates[0].get("content", {}).get("parts", [])
                 return "\n".join(p.get("text", "") for p in parts).strip()
         except AIProviderError:
             raise
         except Exception as exc:
             safe_err = redact_secrets_from_text(str(exc), [self.config.api_key])
-            raise AIProviderError(f"Erreur Gemini ({model}) : {safe_err}") from exc
+            raise AIProviderError(
+                t("ai_err_call_failed", provider="Gemini", target=url, model=model, err=safe_err)
+            ) from exc
 
 
 def test_ai_connection(config: AIConfig) -> tuple[bool, str]:
     """Quickly verify that an AI provider configuration is reachable and authenticated."""
     if config.provider == AIProviderType.NONE:
-        return True, "Mode hors-ligne sans IA (analyse déterministe uniquement)."
+        return True, t("ai_offline_mode_detail")
     client = AIClient(config)
     try:
         reply = client.chat(
             "You are a connectivity test.",
             "Reply strictly with: OK",
         )
-        return True, f"Connexion réussie ({config.provider.value} / {config.model}) -> {reply[:60]}"
+        return True, t("ai_conn_ok", provider=config.provider.value, model=config.model, reply=reply[:60])
     except Exception as exc:
         return False, str(exc)

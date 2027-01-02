@@ -301,10 +301,10 @@ def _fetch_osv_details(
     client: httpx.Client,
     vuln_ids: list[str],
     *,
-    max_lookups: int = 80,
+    max_lookups: int = 500,
 ) -> dict[str, dict]:
     """Concurrently fetch full OSV advisory JSONs for unique IDs to obtain severity, summary, and fixed versions."""
-    if not vuln_ids or not hasattr(client, "get"):
+    if not vuln_ids or max_lookups <= 0 or not hasattr(client, "get"):
         return {}
     targets = vuln_ids[:max_lookups]
 
@@ -318,7 +318,7 @@ def _fetch_osv_details(
             return vid, None
 
     details: dict[str, dict] = {}
-    workers = max(1, min(8, len(targets)))
+    workers = max(1, min(16, len(targets)))
     with ThreadPoolExecutor(max_workers=workers) as pool:
         for vid, payload in pool.map(_get_one, targets):
             if payload is not None:
@@ -335,7 +335,7 @@ def query_osv_vulnerabilities(
     timeout: float = 15.0,
     deep_scan: bool = False,
     batch_size: int = 200,
-    max_detail_lookups: int = 80,
+    max_detail_lookups: int | None = None,
     executor: CommandExecutor | None = None,
     stats_out: dict[str, int] | None = None,
 ) -> tuple[list[PackageVulnerability], str | None]:
@@ -372,6 +372,11 @@ def query_osv_vulnerabilities(
         stats_out["packages_osv_checked"] = len(selected)
 
     eff_batch = max(1, min(batch_size, 500))
+    eff_detail_cap = (
+        max_detail_lookups
+        if max_detail_lookups is not None
+        else (500 if deep_scan else 120)
+    )
     chunks = [selected[i : i + eff_batch] for i in range(0, len(selected), eff_batch)]
     raw_hits: list[tuple[str, str, str, dict]] = []
     seen: set[tuple[str, str]] = set()
@@ -379,7 +384,8 @@ def query_osv_vulnerabilities(
     upgradable_set = upgradable_packages or set()
 
     try:
-        with httpx.Client(timeout=timeout) as client:
+        limits = httpx.Limits(max_connections=20, max_keepalive_connections=16)
+        with httpx.Client(timeout=timeout, limits=limits) as client:
             for b_idx, chunk in enumerate(chunks, 1):
                 queries = [
                     {"package": {"name": name, "ecosystem": ecosystem}, "version": ver}
@@ -428,16 +434,21 @@ def query_osv_vulnerabilities(
             details_by_id: dict[str, dict] = {}
             if unique_ids and hasattr(client, "get"):
                 t_det = time.perf_counter()
-                details_by_id = _fetch_osv_details(client, unique_ids, max_lookups=max_detail_lookups)
+                details_by_id = _fetch_osv_details(client, unique_ids, max_lookups=eff_detail_cap)
                 det_ms = int((time.perf_counter() - t_det) * 1000)
                 if executor is not None and details_by_id:
+                    det_note = (
+                        f"{len(details_by_id)} enriched (cap {eff_detail_cap})"
+                        if len(unique_ids) > eff_detail_cap
+                        else f"{len(details_by_id)} enriched"
+                    )
                     executor.record_external_event(
                         kind="api",
                         command=f"GET https://api.osv.dev/v1/vulns/<id> ({len(details_by_id)}/{len(unique_ids)} advisories)",
                         duration_ms=det_ms,
                         status="ok",
                         output_lines=len(details_by_id),
-                        note=f"{len(details_by_id)} enriched",
+                        note=det_note,
                         phase="packages",
                     )
     except Exception as exc:
@@ -491,6 +502,8 @@ def query_osv_vulnerabilities(
             v.cve_id,
         )
     )
+    if stats_out is not None:
+        stats_out["cves_unenriched"] = sum(1 for v in vulns if v.fix_available is None)
     return vulns, None
 
 
@@ -717,6 +730,7 @@ def collect_package_audit(
     notes: list[str] = []
     installed: dict[str, str] = {}
     upgradable_pkgs: set[str] = set()
+    upgradable_checked = False
 
     if os_info.package_manager == "apt":
         inst_res = executor.run(
@@ -727,6 +741,7 @@ def collect_package_audit(
 
         upd_res = executor.run("apt list --upgradable 2>/dev/null")
         if upd_res.ok:
+            upgradable_checked = True
             all_upd, sec_upd = parse_apt_upgradable(upd_res.stdout)
             upgradable_pkgs.update(all_upd)
             if sec_upd:
@@ -796,6 +811,8 @@ def collect_package_audit(
             installed = parse_installed_packages(inst_res.stdout)
 
         sec_res = executor.run("dnf check-update --security -q 2>/dev/null || true")
+        if sec_res.ok:
+            upgradable_checked = True
         sec_upd = parse_dnf_updates(sec_res.stdout)
         upgradable_pkgs.update(sec_upd)
         if sec_upd:
@@ -864,8 +881,13 @@ def collect_package_audit(
         if osv_note:
             notes.append(osv_note)
 
-        actionable_vulns = [v for v in vulns if v.fix_available is not False]
-        unfixed_vulns = [v for v in vulns if v.fix_available is False]
+        has_enrichment = any(v.fix_available is not None for v in vulns)
+        if upgradable_checked or has_enrichment:
+            actionable_vulns = [v for v in vulns if v.fix_available is True]
+            unfixed_vulns = [v for v in vulns if v.fix_available is not True]
+        else:
+            actionable_vulns = list(vulns)
+            unfixed_vulns = []
         if stats_out is not None:
             stats_out["cves_fixable"] = len(actionable_vulns)
             stats_out["cves_unfixed"] = len(unfixed_vulns)
@@ -931,11 +953,17 @@ def collect_package_audit(
             unfixed_pkgs = sorted({v.package_name for v in unfixed_vulns})
             unfixed_cves = sorted({v.cve_id for v in unfixed_vulns})[:20]
             has_severe_unfixed = any(
-                v.severity in (Severity.CRITICAL, Severity.HIGH) for v in unfixed_vulns
+                v.fix_available is False and v.severity in (Severity.CRITICAL, Severity.HIGH)
+                for v in unfixed_vulns
             )
             unfixed_sev = Severity.LOW if has_severe_unfixed else Severity.INFO
             unfixed_evidence = [
-                f"{v.package_name} ({v.installed_version}) -> {v.cve_id} [{v.severity.value}, aucun correctif distro] : {v.summary[:95]}"
+                (
+                    f"{v.package_name} ({v.installed_version}) -> {v.cve_id} "
+                    f"[{v.severity.value}, "
+                    f"{'aucun correctif distro' if v.fix_available is False else 'correctif non vérifié'}] : "
+                    f"{v.summary[:95]}"
+                )
                 for v in unfixed_vulns[:15]
             ]
             findings.append(

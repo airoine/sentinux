@@ -2,7 +2,7 @@
 %global _python_bytecompile_extra 0
 
 Name:           sentinux
-Version:        1.5.4
+Version:        1.5.5
 Release:        1
 Summary:        AI-assisted Linux security auditor & network leak analyzer (CLI + GTK4)
 
@@ -107,6 +107,12 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/sentinux.desktop
 %{_datadir}/icons/hicolor/scalable/apps/sentinux.svg
 
 %changelog
+* Sat Jan 02 2027 Sentinux Contributors - 1.5.5-1
+- Raise OSV.dev `/v1/vulns/{id}` enrichment cap (500 in Deep Scan / 120 in Standard, 16 concurrent keep-alive workers) so Deep Scan enriches 100% of matched advisories across 2,000+ packages in a few seconds
+- Stop classifying un-enriched OSV advisories (`fix_available is None`) as actionable/fixable CVEs (`pkg-cve-matches` with bogus `apt-get`/`dnf` scripts) when the system package manager reports no pending upgrades
+- Align CLI summaries, GTK 4 CVE badge/pills (EN/FR/ES/DE), diff engine, and AI digest counters to distinguish fixable, unfixed, and unverified CVEs accurately
+- Fully localize live audit progress steps, AI connection test / model discovery status messages, and scheduler/tray desktop notifications across EN/FR/ES/DE (eliminating leftover French strings in non-French UI sessions)
+
 * Sat Jan 02 2027 Sentinux Contributors - 1.5.4-1
 - Add fail-fast `sudo` authentication pre-check (`verify_sudo_access` / `SudoAuthError`) before running audit, `sysinfo`, or `network` probes (local and SSH, CLI and GTK 4)
 - Abort immediately with a localized error message (EN/FR/ES/DE) and clear the GTK 4 sudo password field when a wrong or missing sudo password is provided — preventing empty/misleading reports (e.g. false `firewall-inactive` alerts) and avoiding repeated failed sudo attempts that could trigger PAM/faillock lockouts

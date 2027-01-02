@@ -374,7 +374,7 @@ def _render_cves_table(report: AuditReport) -> None:
         elif v.fix_available is False:
             fix_lbl = "[dim]Aucun (suivi distro)[/dim]"
         else:
-            fix_lbl = "[dim]—[/dim]"
+            fix_lbl = "[dim]Non vérifié[/dim]"
         ct.add_row(
             f"[{style}]{v.severity.value.upper()}[/{style}]",
             v.package_name,
@@ -567,13 +567,16 @@ def _render_report_summary(
     crit_high = sum(1 for f in report.findings if f.severity in (Severity.CRITICAL, Severity.HIGH))
     known_n = sum(1 for f in report.findings if f.is_known)
     cve_n = len(report.vulnerabilities)
-    cve_fixable = sum(1 for v in report.vulnerabilities if v.fix_available is not False)
+    cve_fixable = sum(1 for v in report.vulnerabilities if v.fix_available is True)
     cve_unfixed = sum(1 for v in report.vulnerabilities if v.fix_available is False)
-    cve_txt = (
-        f"{cve_n} ({cve_fixable} corrigible(s), {cve_unfixed} sans correctif)"
-        if cve_unfixed > 0
-        else str(cve_n)
-    )
+    cve_unknown = cve_n - cve_fixable - cve_unfixed
+    if cve_unfixed > 0 or cve_fixable > 0:
+        cve_parts = [f"{cve_fixable} corrigible(s)", f"{cve_unfixed} sans correctif"]
+        if cve_unknown > 0:
+            cve_parts.append(f"{cve_unknown} non vérifiée(s)")
+        cve_txt = f"{cve_n} ({', '.join(cve_parts)})"
+    else:
+        cve_txt = str(cve_n)
     mode_txt = "[bold magenta]Approfondi (Deep Scan)[/bold magenta]" if report.deep_scan else "Standard"
     dur_txt = f"{report.scan_duration_seconds:.1f}s" if report.scan_duration_seconds else "n/a"
     cmd_n = len(report.command_log)

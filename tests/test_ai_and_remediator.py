@@ -275,7 +275,7 @@ def test_script_generator_omits_backup_helper_when_no_files_affected(tmp_path):
 def test_list_available_models_openai_gemini_anthropic():
     models, msg = list_available_models(AIConfig(provider=AIProviderType.OPENAI, api_key=""))
     assert models == []
-    assert "clé API" in msg
+    assert any(tok in msg.lower() for tok in ("api key", "clé api", "clave api", "api-schlüssel"))
 
     # OpenAI: sorted latest released first by `created` timestamp (and non-chat hidden)
     fake_openai_resp = MagicMock(status_code=200)

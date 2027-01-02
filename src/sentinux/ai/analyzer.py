@@ -212,6 +212,8 @@ def _build_report_digest(report: AuditReport, *, strict_cloud: bool = False) -> 
             for f in report.findings[:35]
         ],
         "vulnerabilities_count": len(report.vulnerabilities),
+        "vulnerabilities_fixable_count": sum(1 for v in report.vulnerabilities if v.fix_available is True),
+        "vulnerabilities_unfixed_count": sum(1 for v in report.vulnerabilities if v.fix_available is not True),
         "vulnerabilities_sample": [v.model_dump() for v in report.vulnerabilities[:15]],
     }
     if report.network:

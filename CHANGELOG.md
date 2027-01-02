@@ -4,6 +4,16 @@ All notable changes to **Sentinux** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.5.5] - 2027-01-02
+
+### Fixed
+- **Deep Scan OSV/CVE enrichment & zero false fixable CVE alerts (`collectors/packages.py`, `diff_engine.py`, `cli.py`, `gui/app.py`, `i18n.py`, `ai/analyzer.py`)**:
+  - Raised concurrent OSV.dev `/v1/vulns/{id}` advisory enrichment from 8 workers / 80 lookups to **16 keep-alive workers** and **500 lookups in Deep Scan** (`120` in Standard mode), so full-system Deep Scans auditing 2,000+ packages enrich 100% of matched advisories in ~2–3 seconds instead of stopping at 80.
+  - Fixed a classification bug where any advisory beyond the enrichment cap (`fix_available=None`) was treated as actionable/fixable (`pkg-cve-matches`, `MEDIUM` penalty, ineffective `apt-get install --only-upgrade` script) even when `apt list --upgradable` / `dnf` reported zero pending updates. Unverified entries are now never promoted to `pkg-cve-matches` unless the package manager confirms an upgrade is available (or OSV explicitly reports a published `fixed_version`).
+  - Aligned CLI report summaries, GTK 4 CVE navigation alert badge & localized pills (`EN/FR/ES/DE`), baseline diff CVE tracking (`diff_engine.py`), and AI digest counts (`vulnerabilities_fixable_count` / `vulnerabilities_unfixed_count`) so unverified entries are never miscounted as fixable.
+- **Full i18n for live audit progress, AI test/model status & scheduler notifications (`i18n.py`, `audit_service.py`, `ai/provider.py`, `scheduler.py`)**:
+  - Localized all 13 live audit progress steps (`Verifying sudo...`, `Analyzing system configuration...`, `Deep package audit...`, `Audit completed.`, etc.), AI connection test & model discovery status messages (`Connection successful (...)`, `X local Ollama model(s) detected`), and systemd scheduler/tray/desktop notification messages across **English, French, Spanish, and German** — fixing leftover French strings when using Sentinux in English, Spanish, or German.
+
 ## [1.5.4] - 2027-01-02
 
 ### Fixed

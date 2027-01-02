@@ -39,10 +39,11 @@ def _exposed_ports_set(report: AuditReport) -> dict[str, str]:
 
 
 def _cves_map(report: AuditReport) -> dict[str, str]:
+    enriched = any(v.fix_available is not None for v in report.vulnerabilities)
     return {
         f"{v.cve_id}:{v.package_name}": f"{v.cve_id} ({v.package_name} {v.installed_version})"
         for v in report.vulnerabilities
-        if v.fix_available is not False
+        if (v.fix_available is True if enriched else v.fix_available is not False)
     }
 
 

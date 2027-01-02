@@ -16,6 +16,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from sentinux.config import get_data_dir
+from sentinux.i18n import t
 from sentinux.models import AuditReport, ScheduleConfig
 
 UNIT_BASE = "sentinux-watch"
@@ -158,7 +159,7 @@ def enable_tray_icon() -> tuple[bool, str]:
 
     has_display = bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
     if not has_display:
-        return True, "Icône de barre configurée pour la prochaine session graphique."
+        return True, t("sched_tray_next_session")
 
     ok_reload, _ = _run_systemctl_user("daemon-reload")
     if ok_reload:
@@ -166,7 +167,7 @@ def enable_tray_icon() -> tuple[bool, str]:
         _run_systemctl_user("import-environment", "DISPLAY", "WAYLAND_DISPLAY", "XDG_CURRENT_DESKTOP")
         ok_en, msg_en = _run_systemctl_user("enable", "--now", TRAY_SERVICE_NAME)
         if ok_en:
-            return True, "Icône de barre des tâches activée (sentinux-tray.service)."
+            return True, t("sched_tray_enabled")
         # Fallback: start directly in background if graphical-session.target isn't bound
         _ = msg_en
 
@@ -182,9 +183,9 @@ def enable_tray_icon() -> tuple[bool, str]:
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
-        return True, "Icône de barre des tâches démarrée."
+        return True, t("sched_tray_started")
     except Exception as exc:
-        return False, f"Impossible de démarrer l'icône de barre des tâches : {exc}"
+        return False, t("sched_tray_start_err", err=exc)
 
 
 def disable_tray_icon() -> tuple[bool, str]:
@@ -209,12 +210,12 @@ def disable_tray_icon() -> tuple[bool, str]:
             subprocess.run(["pkill", "-f", "sentinux.* tray$"], capture_output=True, timeout=3)
         except Exception:
             pass
-    return True, "Icône de barre des tâches désactivée."
+    return True, t("sched_tray_disabled")
 
 
 def _run_systemctl_user(*args: str) -> tuple[bool, str]:
     if not shutil.which("systemctl"):
-        return False, "systemctl introuvable sur ce système."
+        return False, t("sched_no_systemctl")
     try:
         proc = subprocess.run(
             ["systemctl", "--user", *args],
@@ -244,12 +245,12 @@ def enable_schedule(cfg: ScheduleConfig) -> tuple[bool, str]:
     if not ok_reload:
         return (
             False,
-            f"Unités créées dans {unit_dir}, mais `systemctl --user` est indisponible ({msg_reload}).",
+            t("sched_systemctl_unavail", unit_dir=unit_dir, err=msg_reload),
         )
 
     ok_en, msg_en = _run_systemctl_user("enable", "--now", TIMER_NAME)
     if not ok_en:
-        return False, f"Échec activation du timer systemd --user : {msg_en}"
+        return False, t("sched_timer_enable_err", err=msg_en)
 
     tray_note = ""
     if cfg.tray_icon:
@@ -258,7 +259,7 @@ def enable_schedule(cfg: ScheduleConfig) -> tuple[bool, str]:
     else:
         disable_tray_icon()
 
-    return True, f"Surveillance planifiée activée ({cfg.cadence}) via systemd --user ({TIMER_NAME}).{tray_note}"
+    return True, t("sched_enabled_ok", cadence=cfg.cadence, timer=TIMER_NAME, tray_note=tray_note)
 
 
 def disable_schedule() -> tuple[bool, str]:
@@ -279,8 +280,8 @@ def disable_schedule() -> tuple[bool, str]:
     disable_tray_icon()
     _run_systemctl_user("daemon-reload")
     if not ok_dis and "does not exist" not in msg_dis.lower() and "not loaded" not in msg_dis.lower():
-        return True, f"Planification désactivée localement (note systemd : {msg_dis})."
-    return True, "Surveillance planifiée et icône de barre désactivées."
+        return True, t("sched_disabled_local", err=msg_dis)
+    return True, t("sched_disabled_ok")
 
 
 def get_schedule_status() -> dict[str, str | bool | None]:
@@ -371,7 +372,7 @@ def send_desktop_notification(
                 timeout=6,
             )
             if proc.returncode == 0:
-                return True, "Notification envoyée via notify-send."
+                return True, t("notif_sent_notify_send")
         except Exception:
             pass
 
@@ -405,12 +406,12 @@ def send_desktop_notification(
                 timeout=6,
             )
             if proc.returncode == 0:
-                return True, "Notification envoyée via D-Bus (org.freedesktop.Notifications)."
-            return False, f"Échec notification D-Bus : {(proc.stderr or proc.stdout).strip()}"
+                return True, t("notif_sent_dbus")
+            return False, t("notif_dbus_failed", err=(proc.stderr or proc.stdout).strip())
         except Exception as exc:
-            return False, f"Erreur notification D-Bus : {exc}"
+            return False, t("notif_dbus_failed", err=exc)
 
-    return False, "Aucun serveur de notifications bureau disponible (`notify-send` / `gdbus` introuvables)."
+    return False, t("notif_unavailable")
 
 
 def format_watch_notification(report: AuditReport) -> tuple[str, str, str]:
@@ -421,26 +422,26 @@ def format_watch_notification(report: AuditReport) -> tuple[str, str, str]:
         if diff.score_delta < 0:
             parts.append(f"Score {diff.previous_score} → {report.security_score}/100 ({diff.score_delta:+d})")
         if diff.new_findings:
-            parts.append(f"+{len(diff.new_findings)} nouvelle(s) faille(s)")
+            parts.append(t("notif_watch_new_findings", n=len(diff.new_findings)))
         if diff.new_exposed_ports:
-            parts.append(f"+{len(diff.new_exposed_ports)} port(s) exposé(s)")
+            parts.append(t("notif_watch_new_ports", n=len(diff.new_exposed_ports)))
         if diff.new_cves:
             parts.append(f"+{len(diff.new_cves)} CVE")
         if diff.new_leak_alerts:
-            parts.append(f"+{diff.new_leak_alerts} fuite(s) réseau")
+            parts.append(t("notif_watch_new_leaks", n=diff.new_leak_alerts))
         summary = " · ".join(parts) or f"Score {report.security_score}/100 ({report.risk_grade})"
         return (
-            f"Sentinux — Régression sécurité détectée ({report.security_score}/100)",
-            f"{summary}. Ouvrez Sentinux ou lancez `sentinux diff`.",
+            t("notif_watch_reg_title", score=report.security_score),
+            t("notif_watch_reg_body", summary=summary),
             "critical",
         )
 
     delta_txt = ""
     if diff:
-        delta_txt = f" (diff : {diff.score_delta:+d} pts, +{len(diff.new_findings)} / -{len(diff.resolved_findings)})"
+        delta_txt = f" (diff: {diff.score_delta:+d} pts, +{len(diff.new_findings)} / -{len(diff.resolved_findings)})"
     return (
-        f"Sentinux — Audit planifié OK ({report.security_score}/100, Note {report.risk_grade})",
-        f"{report.os_info.distro_name}{delta_txt}. Aucune nouvelle régression critique.",
+        t("notif_watch_ok_title", score=report.security_score, grade=report.risk_grade),
+        t("notif_watch_ok_body", distro=report.os_info.distro_name, delta=delta_txt),
         "normal",
     )
 
@@ -494,7 +495,7 @@ def run_scheduled_watch_audit(
             should_notify = report.diff.has_regressions
 
     notified = False
-    notify_msg = "Aucune régression — notification silencieuse."
+    notify_msg = t("notif_watch_silent")
     if should_notify:
         title, body, urgency = format_watch_notification(report)
         notified, notify_msg = send_desktop_notification(title, body, urgency=urgency)

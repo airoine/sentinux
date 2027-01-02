@@ -80,10 +80,22 @@ def test_compute_audit_diff_detects_regressions_and_fixes():
     assert len(d.new_cves) == 1 and "CVE-2026-9999" in d.new_cves[0]
     assert d.has_regressions is True
 
-    title, body, urgency = format_watch_notification(AuditReport(security_score=60, risk_grade="C", diff=d))
-    assert urgency == "critical"
-    assert "Régression" in title
-    assert "nouvelle(s)" in body
+    from sentinux.i18n import reset_active_language_cache, set_active_language
+
+    try:
+        set_active_language("fr", persist=False)
+        title_fr, body_fr, urgency = format_watch_notification(AuditReport(security_score=60, risk_grade="C", diff=d))
+        assert urgency == "critical"
+        assert "Régression" in title_fr
+        assert "nouvelle(s)" in body_fr
+
+        set_active_language("en", persist=False)
+        title_en, body_en, urgency_en = format_watch_notification(AuditReport(security_score=60, risk_grade="C", diff=d))
+        assert urgency_en == "critical"
+        assert "Security regression" in title_en
+        assert "new finding(s)" in body_en
+    finally:
+        reset_active_language_cache()
 
 
 def test_diff_ignores_ephemeral_udp_rotation_but_tracks_tcp_and_fixed_udp():
