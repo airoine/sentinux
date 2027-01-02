@@ -89,8 +89,8 @@ jobs:
       - name: Install, run, and cleanly remove .rpm on ${{ matrix.fedora-image }}
         run: |
           cat /etc/fedora-release
-          python3 --version
           dnf install -y --setopt=install_weak_deps=False dist/sentinux-*.rpm
+          python3 --version
           sentinux version
           sentinux --help >/dev/null
           sentinux sysinfo >/dev/null
