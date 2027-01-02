@@ -77,6 +77,7 @@ def main() -> int:
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <link rel="icon" type="image/svg+xml" href="sentinux.svg" />
   <title>Sentinux — Official APT &amp; RPM Package Repositories</title>
   <style>
     :root {{
@@ -99,7 +100,9 @@ def main() -> int:
       background: var(--card); border: 1px solid var(--border);
       border-radius: 10px; padding: 1.25rem 1.5rem; margin-bottom: 1.25rem;
     }}
-    h1 {{ margin: 0 0 .35rem; font-size: 1.85rem; }}
+    .hero {{ display: flex; align-items: center; gap: .85rem; margin-bottom: .35rem; }}
+    .hero img {{ width: 46px; height: 46px; flex-shrink: 0; }}
+    h1 {{ margin: 0; font-size: 1.85rem; }}
     h2 {{ margin: 0 0 .75rem; font-size: 1.2rem; }}
     p.meta {{ margin: 0; color: var(--muted); font-size: .95rem; }}
     pre {{
@@ -116,7 +119,10 @@ def main() -> int:
 <body>
   <main>
     <div class="card">
-      <h1>Sentinux Package Repositories</h1>
+      <div class="hero">
+        <img src="sentinux.svg" alt="Sentinux logo" />
+        <h1>Sentinux Package Repositories</h1>
+      </div>
       <p class="meta">
         Official GPG-signed <strong>APT</strong> (Ubuntu, Debian, Raspberry Pi OS) and
         <strong>DNF / RPM</strong> (Fedora) repositories for automatic updates ·

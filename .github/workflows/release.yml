@@ -220,6 +220,7 @@ jobs:
           # Export public GPG key in both binary (.gpg for APT) and ASCII-armored (.asc for DNF) formats
           gpg --export "${GPG_FPR}" > "${SITE_DIR}/sentinux.gpg"
           gpg --armor --export "${GPG_FPR}" > "${SITE_DIR}/sentinux.asc"
+          cp packaging/assets/sentinux.svg "${SITE_DIR}/sentinux.svg"
 
           chmod +x packaging/build-apt-repo.sh packaging/build-rpm-repo.sh packaging/render-repo-index.py
 

@@ -1,4 +1,4 @@
-# Sentinux
+# <img src="https://raw.githubusercontent.com/airoine/sentinux/main/packaging/assets/sentinux.svg" alt="Sentinux logo" width="42" align="absmiddle" /> Sentinux
 
 [![Release](https://img.shields.io/github/v/release/airoine/sentinux?style=flat-square&color=3584e4)](https://github.com/airoine/sentinux/releases)
 [![CI & Packaging](https://img.shields.io/github/actions/workflow/status/airoine/sentinux/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/airoine/sentinux/actions/workflows/ci.yml)
