@@ -1,6 +1,9 @@
+%global __brp_python_bytecompile %{nil}
+%global _python_bytecompile_extra 0
+
 Name:           sentinux
-Version:        1.5.2
-Release:        1%{?dist}
+Version:        1.5.3
+Release:        1
 Summary:        AI-assisted Linux security auditor & network leak analyzer (CLI + GTK4)
 
 License:        GPL-3.0-or-later
@@ -34,14 +37,15 @@ native GTK 4 desktop application with a strict fail-closed AI privacy guard.
 %autosetup -n %{name}-%{version}
 
 %install
-mkdir -p %{buildroot}%{python3_sitelib}
-cp -r src/sentinux %{buildroot}%{python3_sitelib}/sentinux
-find %{buildroot}%{python3_sitelib}/sentinux -name "__pycache__" -exec rm -rf {} +
+mkdir -p %{buildroot}%{_datadir}/sentinux
+cp -r src/sentinux %{buildroot}%{_datadir}/sentinux/sentinux
+find %{buildroot}%{_datadir}/sentinux -name "__pycache__" -exec rm -rf {} +
 
 mkdir -p %{buildroot}%{_bindir}
 cat > %{buildroot}%{_bindir}/sentinux <<'EOF'
 #!/usr/bin/python3
 import sys
+sys.path.insert(0, "/usr/share/sentinux")
 from sentinux.cli import app
 
 if __name__ == "__main__":
@@ -52,6 +56,7 @@ chmod 0755 %{buildroot}%{_bindir}/sentinux
 cat > %{buildroot}%{_bindir}/sentinux-gui <<'EOF'
 #!/usr/bin/python3
 import sys
+sys.path.insert(0, "/usr/share/sentinux")
 from sentinux.gui import launch_gui
 
 if __name__ == "__main__":
@@ -62,6 +67,7 @@ chmod 0755 %{buildroot}%{_bindir}/sentinux-gui
 cat > %{buildroot}%{_bindir}/sentinux-tray <<'EOF'
 #!/usr/bin/python3
 import sys
+sys.path.insert(0, "/usr/share/sentinux")
 from sentinux.tray import run_tray_app
 
 if __name__ == "__main__":
@@ -72,13 +78,28 @@ chmod 0755 %{buildroot}%{_bindir}/sentinux-tray
 install -Dm0644 packaging/assets/sentinux.desktop %{buildroot}%{_datadir}/applications/sentinux.desktop
 install -Dm0644 packaging/assets/sentinux.svg %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/sentinux.svg
 
+%post
+find %{_datadir}/sentinux -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true
+python3 -m compileall -q %{_datadir}/sentinux/sentinux >/dev/null 2>&1 || true
+if command -v update-desktop-database >/dev/null 2>&1; then
+    update-desktop-database %{_datadir}/applications >/dev/null 2>&1 || true
+fi
+if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+    gtk-update-icon-cache -q -t -f %{_datadir}/icons/hicolor >/dev/null 2>&1 || true
+fi
+
+%preun
+if [ "$1" -eq 0 ]; then
+    find %{_datadir}/sentinux -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true
+fi
+
 %check
 desktop-file-validate %{buildroot}%{_datadir}/applications/sentinux.desktop
 
 %files
 %license LICENSE
 %doc README.md SECURITY.md
-%{python3_sitelib}/sentinux
+%{_datadir}/sentinux
 %{_bindir}/sentinux
 %{_bindir}/sentinux-gui
 %{_bindir}/sentinux-tray
@@ -86,6 +107,11 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/sentinux.desktop
 %{_datadir}/icons/hicolor/scalable/apps/sentinux.svg
 
 %changelog
+* Sat Jan 02 2027 Sentinux Contributors - 1.5.3-1
+- Make Fedora `.rpm` package independent of Python minor ABI (`python(abi) = 3.13`) by installing pure-Python application modules under `/usr/share/sentinux` and byte-compiling with the target system's native `python3` on install — enabling seamless installation across Fedora 40, 41, 42, 43, 44, 45 (Python 3.15), and future releases (thanks to Ines W. for reporting Fedora 45 compatibility)
+- Drop distro-pinned `%{?dist}` release suffix so a single signed `noarch` RPM works universally across Fedora releases and RHEL/Rocky/Alma derivatives
+- Add automated multi-Fedora RPM install/run/uninstall verification (`fedora:41` and `fedora:latest`) and `python(abi)` regression guard in CI
+
 * Fri Jan 01 2027 Sentinux Contributors - 1.5.2-1
 - Add native Raspberry Pi OS (Debian 13 Trixie / Bookworm) and ARM (`aarch64` / `armv7l`) hardware inventory: `/proc/device-tree/model` & SoC detection, `vcgencmd` bootloader firmware version/date and temperature fallback, DRM GPU detection (Broadcom VideoCore, ARM Mali, Adreno, Apple Silicon), big.LITTLE `lscpu` & `/proc/cpuinfo` fallback, accurate ARM boot mode & soldered RAM notes (skipping x86 `dmidecode`/`mokutil` probes when SMBIOS/UEFI is absent)
 - Fix ARM CPU vulnerability remediation in Deep Scan (`check_cpu_vulnerabilities`): never recommend x86 `intel-microcode` / `amd64-microcode` packages on `aarch64`/`arm*` hosts; recommend OS kernel/ARM firmware updates instead

@@ -93,6 +93,11 @@ jobs:
           dnf install -y rpm-build rpm-sign gnupg2 desktop-file-utils python3-devel tar gzip
           chmod +x packaging/build-rpm.sh
           ./packaging/build-rpm.sh
+          rpm -qpR dist/sentinux-*.rpm
+          if rpm -qpR dist/sentinux-*.rpm | grep -q 'python(abi)'; then
+            echo "ERROR: RPM must not pin python(abi) version!" >&2
+            exit 1
+          fi
 
           if [[ -n "${GPG_PRIVATE_KEY:-}" ]]; then
             TMP_GPG="$(mktemp -d)"

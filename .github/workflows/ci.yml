@@ -55,10 +55,45 @@ jobs:
       image: fedora:41
     steps:
       - uses: actions/checkout@v4
-      - name: Build Fedora .rpm package
+      - name: Build universal Fedora .rpm package
         run: |
           dnf install -y rpm-build desktop-file-utils python3-devel tar gzip
           chmod +x packaging/build-rpm.sh
           ./packaging/build-rpm.sh
           rpm -qip dist/sentinux-*.rpm
+          rpm -qpR dist/sentinux-*.rpm
           rpm -qlp dist/sentinux-*.rpm
+          if rpm -qpR dist/sentinux-*.rpm | grep -q 'python(abi)'; then
+            echo "ERROR: RPM must not pin python(abi) version!" >&2
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ci-rpm-package
+          path: dist/sentinux-*.rpm
+
+  test-rpm-install:
+    runs-on: ubuntu-latest
+    needs: build-rpm
+    strategy:
+      fail-fast: false
+      matrix:
+        fedora-image: ["fedora:41", "fedora:latest"]
+    container:
+      image: ${{ matrix.fedora-image }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ci-rpm-package
+          path: dist
+      - name: Install, run, and cleanly remove .rpm on ${{ matrix.fedora-image }}
+        run: |
+          cat /etc/fedora-release
+          python3 --version
+          dnf install -y --setopt=install_weak_deps=False dist/sentinux-*.rpm
+          sentinux version
+          sentinux --help >/dev/null
+          sentinux sysinfo >/dev/null
+          sentinux audit --ai-provider none --no-cve --no-network --accept-risk >/dev/null
+          dnf remove -y sentinux
+          test ! -e /usr/share/sentinux

@@ -4,6 +4,16 @@ All notable changes to **Sentinux** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.5.3] - 2027-01-02
+
+### Fixed
+- **Universal Fedora RPM compatibility across Python versions (including Fedora 45 / Python 3.15)**:
+  - Installed pure-Python application modules under `/usr/share/sentinux` (instead of version-pinned `/usr/lib/python3.13/site-packages`) and disabled build-time Python-3.13 bytecode generation in `packaging/sentinux.spec`, eliminating the automatic `Requires: python(abi) = 3.13` lock that prevented installing on Fedora 42–45 (Python 3.14 / 3.15).
+  - Added `%post` native bytecode compilation using the target host's `python3` and `%preun` `__pycache__` cleanup so upgrades and removals leave zero stray files.
+  - Dropped the distro-pinned `%{?dist}` suffix (`sentinux-1.5.3-1.noarch.rpm`) and updated `packaging/build-rpm-repo.sh` to prune legacy `.fc*.noarch.rpm` packages from the DNF repository.
+  - Added an explicit `python(abi)` regression guard and real multi-Fedora install/run/remove integration tests (`fedora:41` and `fedora:latest`) in CI (`.github/workflows/ci.yml`).
+  - Thanks to **Ines W.** for reporting the Fedora 45 (`python(abi) = 3.15`) compatibility issue!
+
 ## [1.5.2] - 2027-01-01
 
 ### Added

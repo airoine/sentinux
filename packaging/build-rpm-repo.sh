@@ -38,6 +38,26 @@ for rpm_file in "${new_rpms[@]}"; do
   cp -f "${rpm_file}" "${PKG_DIR}/"
 done
 
+# Remove legacy distro-pinned .fc*.noarch.rpm packages (which required python(abi)=3.13)
+# once universal Python-ABI-independent .noarch.rpm packages are present.
+shopt -s nullglob
+universal_rpms=()
+legacy_fc_rpms=()
+for p in "${PKG_DIR}"/sentinux-*.rpm; do
+  if [[ "$(basename "${p}")" == *.fc*.noarch.rpm ]]; then
+    legacy_fc_rpms+=("${p}")
+  else
+    universal_rpms+=("${p}")
+  fi
+done
+shopt -u nullglob
+if [[ ${#universal_rpms[@]} -gt 0 && ${#legacy_fc_rpms[@]} -gt 0 ]]; then
+  for old_fc in "${legacy_fc_rpms[@]}"; do
+    echo "Pruning legacy Python-ABI-pinned .rpm: $(basename "${old_fc}")"
+    rm -f "${old_fc}"
+  done
+fi
+
 # Retain only the newest KEEP_VERSIONS packages
 mapfile -t all_rpms < <(
   python3 - "${PKG_DIR}" <<'PY'
