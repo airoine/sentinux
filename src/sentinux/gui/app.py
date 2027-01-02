@@ -30,6 +30,7 @@ from sentinux.config import (
     save_ai_model_pref,
     save_ai_provider_pref,
 )
+from sentinux.executors.base import SudoAuthError
 from sentinux.executors.local import LocalExecutor
 from sentinux.gui.widgets import (
     ScoreGauge,
@@ -1890,11 +1891,14 @@ class SentinuxWindow(Gtk.ApplicationWindow):
                 GLib.idle_add(_ok)
             except Exception as exc:
                 err_msg = str(exc)
+                is_sudo_err = isinstance(exc, SudoAuthError)
 
                 def _fail() -> bool:
                     self._audit_running = False
                     self._update_launch_sensitivity()
                     self.progress_banner.set_visible(False)
+                    if is_sudo_err:
+                        self.entry_sudo_pass.set_text("")
                     self._show_info_dialog(t("msg_audit_err"), err_msg)
                     return False
 

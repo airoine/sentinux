@@ -21,7 +21,13 @@ from sentinux.collectors.packages import (
     query_osv_vulnerabilities,
     resolve_osv_ecosystem,
 )
-from sentinux.executors.base import CommandResult, RecordingExecutor, sanitize_logged_command
+from sentinux.executors.base import (
+    CommandResult,
+    RecordingExecutor,
+    SudoAuthError,
+    sanitize_logged_command,
+    verify_sudo_access,
+)
 from sentinux.models import (
     AIConfig,
     AIProviderType,
@@ -632,3 +638,57 @@ def test_arm_deep_hardening_avoids_x86_microcode_and_checks_rpi_eeprom():
     # Audit probe itself must remain strictly read-only (never pass -a during audit)
     eeprom_probes = [c for c in ran_cmds if "rpi-eeprom-update" in c and "command -v" not in c]
     assert eeprom_probes and all(" -a" not in c for c in eeprom_probes)
+
+
+def test_verify_sudo_access_fail_fast_aborts_audit_without_saving_bogus_report():
+    import pytest
+
+    from sentinux.audit_service import list_saved_reports
+
+    ran_cmds: list[str] = []
+
+    class TrackingFake(FakeExecutor):
+        def run(self, command: str, *, timeout: int = 30, use_sudo: bool = False) -> CommandResult:
+            ran_cmds.append(command)
+            return super().run(command, timeout=timeout, use_sudo=use_sudo)
+
+    # 1. Wrong sudo password (French sudo stderr) -> aborts immediately on `id -u`, zero collectors run, zero report saved
+    before_count = len(list_saved_reports())
+    ex_bad_pw = TrackingFake(
+        commands={
+            "id -u": CommandResult("id -u", 1, "", "Désolé, essayez de nouveau.\nsudo: 1 tentative de mot de passe incorrect"),
+        }
+    )
+    with pytest.raises(SudoAuthError) as exc_info:
+        run_full_audit(
+            TargetConfig(use_sudo=True, sudo_password="wrong-password"),
+            AIConfig(provider=AIProviderType.NONE),
+            AuditOptions(ask_ai=False, risk_acknowledged=True),
+            executor=ex_bad_pw,
+        )
+    assert "wrong-password" not in str(exc_info.value)
+    assert ran_cmds == ["id -u"]  # Stopped on probe #1; never spammed 55 failing sudo commands
+    assert len(list_saved_reports()) == before_count
+
+    # 2. Missing sudo password (sudo -n without NOPASSWD) -> clear password-required error
+    ex_no_pw = FakeExecutor(
+        commands={"id -u": CommandResult("id -u", 1, "", "sudo: un mot de passe est nécessaire\n")}
+    )
+    with pytest.raises(SudoAuthError) as exc_req:
+        verify_sudo_access(ex_no_pw, TargetConfig(use_sudo=True, sudo_password=None))
+    assert "NOPASSWD" in str(exc_req.value)
+
+    # 3. Missing sudo binary (rc=127) -> clear not-installed error
+    ex_no_sudo = FakeExecutor(
+        commands={"id -u": CommandResult("id -u", 127, "", "bash: sudo: command not found\n")}
+    )
+    with pytest.raises(SudoAuthError) as exc_bin:
+        verify_sudo_access(ex_no_sudo, TargetConfig(use_sudo=True, sudo_password="pw"))
+    assert "sudo" in str(exc_bin.value).lower()
+
+    # 4. Valid sudo returning UID 0 (even after remote MOTD banner) succeeds cleanly
+    ex_ok = FakeExecutor(commands={"id -u": CommandResult("id -u", 0, "Welcome to Ubuntu\n0\n", "")})
+    verify_sudo_access(ex_ok, TargetConfig(use_sudo=True, sudo_password="valid"))
+
+    # 5. use_sudo=False is a no-op
+    verify_sudo_access(ex_bad_pw, TargetConfig(use_sudo=False))

@@ -157,16 +157,16 @@ Grab the latest `.deb` or `.rpm` from **[GitHub Releases](https://github.com/air
 
 ```bash
 # Ubuntu / Debian Desktop (CLI + GTK 4 desktop app + menu icon)
-sudo apt install ./sentinux_1.5.3_all.deb
+sudo apt install ./sentinux_1.5.4_all.deb
 
 # Ubuntu / Debian Headless Server (CLI only, no GTK dependencies)
-sudo apt install --no-install-recommends ./sentinux_1.5.3_all.deb
+sudo apt install --no-install-recommends ./sentinux_1.5.4_all.deb
 
 # Fedora Workstation (CLI + GTK 4 desktop app + menu icon)
-sudo dnf install ./sentinux-1.5.3-1.noarch.rpm
+sudo dnf install ./sentinux-1.5.4-1.noarch.rpm
 
 # Fedora Server (CLI only)
-sudo dnf install --setopt=install_weak_deps=False ./sentinux-1.5.3-1.noarch.rpm
+sudo dnf install --setopt=install_weak_deps=False ./sentinux-1.5.4-1.noarch.rpm
 ```
 
 ### Option 3 — Build Locally from Source
@@ -177,12 +177,12 @@ cd sentinux
 
 # Debian / Ubuntu .deb
 ./packaging/build-deb.sh
-sudo apt install ./dist/sentinux_1.5.3_all.deb
+sudo apt install ./dist/sentinux_1.5.4_all.deb
 
 # Fedora .rpm
 sudo dnf install rpm-build desktop-file-utils python3-devel
 ./packaging/build-rpm.sh
-sudo dnf install ./dist/sentinux-1.5.3-1.noarch.rpm
+sudo dnf install ./dist/sentinux-1.5.4-1.noarch.rpm
 ```
 
 ### Option 4 — Universal Installer Script

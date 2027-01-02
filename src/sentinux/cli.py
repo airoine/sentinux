@@ -41,7 +41,7 @@ from sentinux.config import (
     save_ai_provider_pref,
 )
 from sentinux.diff_engine import compute_audit_diff
-from sentinux.executors import create_executor
+from sentinux.executors import SudoAuthError, create_executor, verify_sudo_access
 from sentinux.i18n import (
     LANGUAGE_ORDER,
     SUPPORTED_LANGUAGES,
@@ -997,11 +997,15 @@ def audit(
         risk_acknowledged=True,
     )
 
-    with console.status("[bold cyan]Audit en cours...[/bold cyan]") as status:
-        def _progress(msg: str, pct: int) -> None:
-            status.update(f"[bold cyan][{pct}%][/bold cyan] {msg}")
+    try:
+        with console.status("[bold cyan]Audit en cours...[/bold cyan]") as status:
+            def _progress(msg: str, pct: int) -> None:
+                status.update(f"[bold cyan][{pct}%][/bold cyan] {msg}")
 
-        report = run_full_audit(target, ai_config, options, progress_callback=_progress)
+            report = run_full_audit(target, ai_config, options, progress_callback=_progress)
+    except (SudoAuthError, ValueError) as exc:
+        console.print(f"[bold red]Erreur :[/bold red] {exc}")
+        raise typer.Exit(code=1) from exc
 
     _render_report_summary(report)
     if show_commands:
@@ -1127,9 +1131,14 @@ def network(
         ask_ssh_pass=ask_ssh_pass,
         ask_sudo_pass=ask_sudo_pass,
     )
-    with console.status(f"[bold blue]Analyse réseau ({duration}s) sur {target.label}...[/bold blue]"):
-        with create_executor(target) as executor:
-            net_res, findings = collect_network_audit(executor, capture_seconds=duration)
+    try:
+        with console.status(f"[bold blue]Analyse réseau ({duration}s) sur {target.label}...[/bold blue]"):
+            with create_executor(target) as executor:
+                verify_sudo_access(executor, target)
+                net_res, findings = collect_network_audit(executor, capture_seconds=duration)
+    except SudoAuthError as exc:
+        console.print(f"[bold red]Erreur :[/bold red] {exc}")
+        raise typer.Exit(code=1) from exc
 
     _render_network_details(net_res, target.label)
     _ = findings
@@ -1530,15 +1539,21 @@ def sysinfo(
         ask_ssh_pass=ask_ssh_pass,
         ask_sudo_pass=ask_sudo_pass,
     )
-    if as_json:
-        with create_executor(target) as executor:
-            hw = collect_hardware_info(executor)
-        typer.echo(hw.model_dump_json(indent=2))
-        return
+    try:
+        if as_json:
+            with create_executor(target) as executor:
+                verify_sudo_access(executor, target)
+                hw = collect_hardware_info(executor)
+            typer.echo(hw.model_dump_json(indent=2))
+            return
 
-    with console.status(f"[bold cyan]Collecte matériel sur {target.label}...[/bold cyan]"):
-        with create_executor(target) as executor:
-            hw = collect_hardware_info(executor)
+        with console.status(f"[bold cyan]Collecte matériel sur {target.label}...[/bold cyan]"):
+            with create_executor(target) as executor:
+                verify_sudo_access(executor, target)
+                hw = collect_hardware_info(executor)
+    except SudoAuthError as exc:
+        console.print(f"[bold red]Erreur :[/bold red] {exc}")
+        raise typer.Exit(code=1) from exc
 
     _render_hardware_details(hw, target.label)
 

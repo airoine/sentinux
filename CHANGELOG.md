@@ -4,6 +4,13 @@ All notable changes to **Sentinux** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.5.4] - 2027-01-02
+
+### Fixed
+- **Fail-fast `sudo` authentication pre-check (`executors/base.py`, `audit_service.py`, `cli.py`, `gui/app.py`, `i18n.py`)**:
+  - When `sudo` elevation is requested (`--sudo` or GTK 4 *Use sudo*), Sentinux now runs a single lightweight `id -u` verification probe **before** starting OS detection or any collector (both local and remote SSH, across `audit`, `sysinfo`, and `network`).
+  - If the sudo password is wrong, missing (without `NOPASSWD`), or `sudo` is unavailable, Sentinux aborts immediately with a clear localized error message (EN/FR/ES/DE) and clears the GTK 4 sudo password field — **never** saving an empty/misleading report (which previously caused false `firewall-inactive` and `updates-unattended-disabled` alerts) and **never** spamming dozens of failing `sudo` calls that could trigger PAM/`faillock` account lockouts.
+
 ## [1.5.3] - 2027-01-02
 
 ### Fixed

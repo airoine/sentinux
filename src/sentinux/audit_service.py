@@ -17,7 +17,7 @@ from sentinux.collectors.packages import collect_package_audit
 from sentinux.config import get_reports_dir
 from sentinux.diff_engine import compute_audit_diff
 from sentinux.executors import create_executor
-from sentinux.executors.base import CommandExecutor, RecordingExecutor
+from sentinux.executors.base import CommandExecutor, RecordingExecutor, verify_sudo_access
 from sentinux.known_findings import (
     apply_known_findings,
     mark_finding_known,
@@ -275,6 +275,10 @@ def run_full_audit(
     t_start = time.perf_counter()
 
     try:
+        if target.use_sudo:
+            _emit("Vérification de l'authentification sudo...", 4)
+            verify_sudo_access(raw_exec, target)
+
         _emit("Détection du système Linux et des caractéristiques matérielles...", 10)
         with recorder.phase("os_detect"):
             os_info = detect_os(recorder)

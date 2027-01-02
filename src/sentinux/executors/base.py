@@ -11,7 +11,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from sentinux.models import CommandLogEntry
+from sentinux.i18n import t
+from sentinux.models import CommandLogEntry, TargetConfig, TargetMode
 
 _CMD_SECRET_RE = re.compile(
     r"(?i)(password|passwd|token|api[_-]?key|secret|authorization)\s*[:=]\s*(['\"]?)[^\s'\"]+\2"
@@ -35,6 +36,63 @@ def sanitize_logged_command(text: str) -> str:
     if len(cleaned) > 400:
         cleaned = cleaned[:397] + "..."
     return cleaned
+
+
+class SudoAuthError(PermissionError):
+    """Raised immediately when requested sudo elevation fails before audit probes execute."""
+
+
+_SUDO_PASSWORD_REQUIRED_PATTERNS = (
+    "a password is required",
+    "password is required",
+    "mot de passe est nécessaire",
+    "mot de passe requis",
+    "se requiere una contraseña",
+    "ein passwort ist erforderlich",
+    "no tty present",
+    "terminal is required",
+    "no askpass program",
+)
+
+
+def verify_sudo_access(executor: CommandExecutor, target: TargetConfig) -> None:
+    """Fail-fast check that requested sudo elevation actually grants root (UID 0).
+
+    Runs a single lightweight `id -u` probe before any collector executes so a mistyped
+    or missing sudo password aborts immediately instead of running dozens of failing sudo
+    commands (which would produce false findings like `firewall-inactive` and risk
+    triggering PAM/faillock lockouts).
+    """
+    if not target.use_sudo:
+        return
+    if not executor.is_remote and os.geteuid() == 0:
+        return
+
+    res = executor.run("id -u", timeout=15, use_sudo=True)
+    lines = [ln.strip() for ln in (res.stdout or "").splitlines() if ln.strip()]
+    if res.ok and lines and lines[-1] == "0":
+        return
+
+    low = f"{res.stderr or ''}\n{res.stdout or ''}".lower()
+    if res.returncode == 127 or any(
+        tok in low
+        for tok in (
+            "sudo: command not found",
+            "sudo: not found",
+            "sudo : commande introuvable",
+            "sudo: comando no encontrado",
+            "sudo: kommando nicht gefunden",
+        )
+    ):
+        raise SudoAuthError(t("err_sudo_not_installed"))
+
+    has_supplied_pw = bool(target.sudo_password) or (
+        target.mode == TargetMode.SSH and bool(target.password)
+    )
+    if any(pat in low for pat in _SUDO_PASSWORD_REQUIRED_PATTERNS) or not has_supplied_pw:
+        raise SudoAuthError(t("err_sudo_password_required"))
+
+    raise SudoAuthError(t("err_sudo_auth_failed"))
 
 
 @dataclass
